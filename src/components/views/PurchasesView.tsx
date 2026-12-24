@@ -26,7 +26,12 @@ import {
   todayDateStr,
 } from '../../lib/format';
 import { getBusinessTypeConfig } from '../../lib/businessTypes';
-import { parseScannedBarcode } from '../../lib/barcodeUtils';
+import { findBarcodeMatches, parseScannedBarcode } from '../../lib/barcodeUtils';
+import {
+  defaultQtyForUnit,
+  isWholeNumberUnit,
+  validateUnitQty,
+} from '../../lib/qtyRules';
 import { BarcodeScannerModal } from '../BarcodeScannerModal';
 import {
   BranchTargetBanner,
@@ -168,7 +173,7 @@ export function PurchasesView({
   const [creatingItem, setCreatingItem] = useState(false);
   const [lines, setLines] = useState<PurchaseDraftLine[]>([]);
   const [selectedItemId, setSelectedItemId] = useState('');
-  const [lineQty, setLineQty] = useState('');
+  const [lineQty, setLineQty] = useState('1');
   const [lineCost, setLineCost] = useState('');
   const [lineTotalInput, setLineTotalInput] = useState('');
   const [lineExpiryDate, setLineExpiryDate] = useState('');
@@ -300,11 +305,12 @@ export function PurchasesView({
     setErrorMsg(null);
     const found = itemById.get(id);
     if (found) {
+      const nextQtyStr = String(defaultQtyForUnit(found.unit));
+      setLineQty(nextQtyStr);
       const costStr = String(found.buyPrice);
       setLineCost(costStr);
       setDraftLastEdited('cost');
-      const q = parsePositive(lineQty);
-      setLineTotalInput(q > 0 ? String(roundMoney(q * found.buyPrice)) : '');
+      setLineTotalInput(String(roundMoney(Number(nextQtyStr) * found.buyPrice)));
       setTimeout(() => {
         const el = document.getElementById('purchase-draft-qty') as HTMLInputElement | null;
         el?.focus();
@@ -326,11 +332,24 @@ export function PurchasesView({
         .filter((x): x is string => Boolean(x))
         .map((x) => x.toLowerCase()),
     );
-    const matched = items.find(
-      (i) => i.barcode && candidates.has(i.barcode.trim().toLowerCase()),
-    );
+    const matches = findBarcodeMatches(items, candidates, false);
+    if (matches.length > 1) {
+      setUnknownBarcode(null);
+      const names = matches.map((m) => `«${m.name}»`).join('، ');
+      setErrorMsg(
+        `الباركود "${code.trim()}" مكرر ومرتبط بأكثر من صنف (${names}). افتح شاشة الأصناف لتعديل الباركود المكرر أو اختر الصنف يدوياً.`,
+      );
+      return;
+    }
+    const matched = matches[0];
     if (matched) {
       setUnknownBarcode(null);
+      if (parsed.isWeightBarcode && parsed.weightKg && parsed.weightKg > 0 && isWholeNumberUnit(matched.unit)) {
+        setErrorMsg(
+          `الصنف «${matched.name}» وحدته «قطعة» ولا يقبل باركود وزن كسري (${formatQty(parsed.weightKg)}).`,
+        );
+        return;
+      }
       handleSelectItem(matched.id);
       if (parsed.isWeightBarcode && parsed.weightKg && parsed.weightKg > 0) {
         setLineQty(String(roundQty(parsed.weightKg)));
@@ -420,17 +439,18 @@ export function PurchasesView({
     }
   }
 
-  function handleAddLine() {
+  function handleAddLine(): boolean {
     setErrorMsg(null);
     if (!selectedItemId) {
       setErrorMsg('اختر صنفاً من القائمة أولاً.');
-      return;
+      return false;
     }
     if (lines.length >= SCHEMA_LIMITS.MAX_INVOICE_LINES) {
       setErrorMsg('الحد الأقصى للأصناف في الفاتورة الواحدة هو 30 صنفاً.');
-      return;
+      return false;
     }
-    const draftItemName = itemById.get(selectedItemId)?.name || 'الصنف';
+    const draftItem = itemById.get(selectedItemId);
+    const draftItemName = draftItem?.name || 'الصنف';
     const q = parsePositive(lineQty);
     if (q <= 0) {
       setErrorMsg(
@@ -438,30 +458,35 @@ export function PurchasesView({
           ? `يرجى كتابة الكمية للصنف "${draftItemName}" أولاً.`
           : `كمية الصنف "${draftItemName}" غير صحيحة؛ اكتب رقماً أكبر من صفر.`,
       );
-      return;
+      return false;
+    }
+    const qtyErr = validateUnitQty(q, draftItem?.unit, `كمية الصنف "${draftItemName}"`);
+    if (qtyErr) {
+      setErrorMsg(qtyErr);
+      return false;
     }
     const rawCost = lineCost.trim() === '' ? 0 : parseNumberInput(lineCost);
     if (!Number.isFinite(rawCost) || rawCost < 0) {
       setErrorMsg(`سعر شراء الصنف "${draftItemName}" يجب أن يكون رقماً صفراً أو أكبر، ولا يمكن أن يكون سالباً.`);
-      return;
+      return false;
     }
     if (rawCost > MAX_UNIT_PRICE) {
       setErrorMsg(
         `سعر شراء الصنف "${draftItemName}" كبير جداً (${formatMoney(rawCost, shop.currency)}). الحد الأقصى لسعر الوحدة ${formatMoney(MAX_UNIT_PRICE, shop.currency)}؛ راجع الرقم قبل الإضافة.`,
       );
-      return;
+      return false;
     }
     if (draftLastEdited === 'total' && lineTotalInput.trim() !== '') {
       const rawTotal = parseNumberInput(lineTotalInput);
       if (!Number.isFinite(rawTotal) || rawTotal < 0) {
         setErrorMsg(`إجمالي الصنف "${draftItemName}" يجب أن يكون رقماً صفراً أو أكبر، ولا يمكن أن يكون سالباً.`);
-        return;
+        return false;
       }
       if (rawTotal / q > MAX_UNIT_PRICE) {
         setErrorMsg(
           `إجمالي الصنف "${draftItemName}" كبير جداً؛ سعر الوحدة الناتج يتجاوز الحد الأقصى ${formatMoney(MAX_UNIT_PRICE, shop.currency)}. راجع الكمية والإجمالي.`,
         );
-        return;
+        return false;
       }
     }
     const c = parseNonNegative(lineCost);
@@ -485,18 +510,30 @@ export function PurchasesView({
       },
     ]);
     setSelectedItemId('');
-    setLineQty('');
+    setLineQty('1');
     setLineCost('');
     setLineTotalInput('');
     setLineExpiryDate('');
     setDraftLastEdited('cost');
+    return true;
   }
 
   function updateRowQty(idx: number, rawQty: string) {
+    setErrorMsg(null);
     setLines((prev) =>
       prev.map((l, i) => {
         if (i !== idx) return l;
+        const item = itemById.get(l.itemId);
+        const snapshot = editingPurchase?.items.find((x) => x.itemId === l.itemId);
+        const unit = item?.unit || snapshot?.unit;
+        const name = item?.name || snapshot?.itemName || 'الصنف';
         const q = parsePositive(rawQty);
+        if (q > 0) {
+          const qtyErr = validateUnitQty(q, unit, `كمية الصنف "${name}"`);
+          if (qtyErr) {
+            setErrorMsg(qtyErr);
+          }
+        }
         if (q <= 0) {
           return {
             ...l,
@@ -572,7 +609,7 @@ export function PurchasesView({
     setPaidInput('0');
     setNotes('');
     setSelectedItemId('');
-    setLineQty('');
+    setLineQty('1');
     setLineCost('');
     setLineTotalInput('');
     setLineExpiryDate('');
@@ -614,7 +651,7 @@ export function PurchasesView({
       }),
     );
     setSelectedItemId('');
-    setLineQty('');
+    setLineQty('1');
     setLineCost('');
     setLineTotalInput('');
     setLineExpiryDate('');
@@ -672,9 +709,10 @@ export function PurchasesView({
     // drafted line is not silently dropped.
     if (selectedItemId && parsePositive(lineQty) > 0) {
       if (lines.length === 0) {
-        handleAddLine();
-        setErrorMsg(null);
-        setSuccessMsg('تمت إضافة الصنف المكتوب في خانة الإضافة إلى الفاتورة؛ اضغط اعتماد مرة أخرى لحفظها.');
+        if (handleAddLine()) {
+          setErrorMsg(null);
+          setSuccessMsg('تمت إضافة الصنف المكتوب في خانة الإضافة إلى الفاتورة؛ اضغط اعتماد مرة أخرى لحفظها.');
+        }
         return;
       }
       const draftItem = itemById.get(selectedItemId);
@@ -688,8 +726,10 @@ export function PurchasesView({
       return;
     }
     for (const l of lines) {
-      const fallbackName = editingPurchase?.items.find((x) => x.itemId === l.itemId)?.itemName;
-      const name = itemById.get(l.itemId)?.name || fallbackName || 'الصنف';
+      const snapshotItem = editingPurchase?.items.find((x) => x.itemId === l.itemId);
+      const catalogItem = itemById.get(l.itemId);
+      const name = catalogItem?.name || snapshotItem?.itemName || 'الصنف';
+      const unit = catalogItem?.unit || snapshotItem?.unit;
       const rawQ = parseNumberInput(l.qtyInput);
       if (!Number.isFinite(rawQ) || rawQ <= 0) {
         setErrorMsg(
@@ -697,6 +737,11 @@ export function PurchasesView({
             ? `يرجى كتابة الكمية للصنف "${name}" قبل اعتماد الفاتورة.`
             : `كمية الصنف "${name}" غير صحيحة؛ اكتب رقماً أكبر من صفر.`,
         );
+        return;
+      }
+      const unitQtyErr = validateUnitQty(rawQ, unit, `كمية الصنف "${name}"`);
+      if (unitQtyErr) {
+        setErrorMsg(unitQtyErr);
         return;
       }
       const hasTotal = l.lastEdited === 'total' && l.lineTotalInput.trim() !== '';
@@ -1193,10 +1238,11 @@ export function PurchasesView({
                   </label>
                   <input
                     id="purchase-draft-qty"
-                    type="text" inputMode="decimal"
-                    step="any"
-                    min="0"
-                    placeholder="0"
+                    type="text"
+                    inputMode={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 'numeric' : 'decimal'}
+                    step={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 1 : 'any'}
+                    min={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 1 : 0.001}
+                    placeholder="1"
                     value={lineQty}
                     onChange={(e) => handleDraftQtyChange(e.target.value)}
                     className="w-full px-2 py-1.5 text-xs font-mono font-bold tabular-nums border border-slate-300 rounded-lg bg-white"
@@ -1304,10 +1350,11 @@ export function PurchasesView({
                             </td>
                             <td className="py-1.5 px-2 text-center">
                               <input
-                                type="text" inputMode="decimal"
-                                step="any"
-                                min="0"
-                                placeholder="0"
+                                type="text"
+                                inputMode={isWholeNumberUnit(item?.unit || snapshot?.unit) ? 'numeric' : 'decimal'}
+                                step={isWholeNumberUnit(item?.unit || snapshot?.unit) ? 1 : 'any'}
+                                min={isWholeNumberUnit(item?.unit || snapshot?.unit) ? 1 : 0.001}
+                                placeholder="1"
                                 value={line.qtyInput}
                                 onChange={(e) => updateRowQty(idx, e.target.value)}
                                 className="w-20 mx-auto px-1.5 py-1 text-center font-mono font-bold tabular-nums border border-slate-200 rounded"

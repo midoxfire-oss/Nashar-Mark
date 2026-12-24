@@ -98,6 +98,11 @@ import { computePartyLedger } from '../lib/partyBalance';
 import { normalizeInvoiceNumberKey } from '../lib/invoiceNumbers';
 import { assertNotReadOnly } from '../lib/readOnlyGuard';
 import {
+  duplicateBarcodeErrorMessage,
+  findDuplicateBarcodeItem,
+} from '../lib/barcodeUtils';
+import { assertUnitQty } from '../lib/qtyRules';
+import {
   isConcreteBranchId,
   MAIN_BRANCH_ID,
   makeBranchStockDocId,
@@ -1309,8 +1314,13 @@ export function saveLocalFishItem(
   assertValidUnitPrice(input.buyPrice, 'سعر الشراء');
   assertValidUnitPrice(input.sellPrice, 'سعر البيع');
   assertValidStockQty(input.stockQty, 'كمية المخزون');
-  if (input.openingStock !== undefined) assertValidStockQty(input.openingStock, 'رصيد أول المدة');
+  assertUnitQty(input.stockQty, input.unit, 'كمية المخزون', { allowZero: true });
+  if (input.openingStock !== undefined) {
+    assertValidStockQty(input.openingStock, 'رصيد أول المدة');
+    assertUnitQty(input.openingStock, input.unit, 'رصيد أول المدة', { allowZero: true });
+  }
   assertValidStockQty(input.minStock, 'الحد الأدنى للمخزون');
+  assertUnitQty(input.minStock, input.unit, 'الحد الأدنى للمخزون', { allowZero: true });
 
   const state = loadState();
   const ts = nowTs();
@@ -1326,6 +1336,14 @@ export function saveLocalFishItem(
       throw new Error(`يوجد بالفعل صنف بنفس الاسم («${dupItem.name}»). يرجى اختيار اسم مختلف.`);
     }
   }
+  const cleanBarcode =
+    input.barcode !== undefined ? clampStr(input.barcode, SCHEMA_LIMITS.BARCODE_MAX) : undefined;
+  if (cleanBarcode !== undefined && cleanBarcode !== '') {
+    const dupBarcode = findDuplicateBarcodeItem(state.items, cleanBarcode, input.id);
+    if (dupBarcode) {
+      throw new Error(duplicateBarcodeErrorMessage(cleanBarcode, dupBarcode.name));
+    }
+  }
   const cleanCategory = sanitizeCategory(input.category);
   const cleanStock = roundQty(input.stockQty);
   const cleanOpening = roundQty(
@@ -1335,8 +1353,6 @@ export function saveLocalFishItem(
   const cleanSell = roundMoney(input.sellPrice);
   const cleanMin = roundQty(input.minStock);
   const cleanImageUrl = clampStr(input.imageUrl || '', SCHEMA_LIMITS.ITEM_IMAGE_URL_MAX);
-  const cleanBarcode =
-    input.barcode !== undefined ? clampStr(input.barcode, SCHEMA_LIMITS.BARCODE_MAX) : undefined;
   const itemId = input.id || generateId('fish');
   const shouldClearBusinessType =
     Object.prototype.hasOwnProperty.call(input, 'businessType') && !isValidBusinessType(input.businessType);
@@ -1465,6 +1481,7 @@ export function adjustLocalItemStock(
   if (!prev) {
     throw new Error('الصنف المختار غير موجود بالمخزون.');
   }
+  assertUnitQty(newStockQty, prev.unit, `كمية الصنف «${prev.name}»`, { allowZero: true });
   const prevQty = getLocalBranchStockQty(state, branchId, prev);
   setLocalBranchStockQty(state, branchId, prev, cleanQty, ts);
 
@@ -1730,6 +1747,7 @@ export function commitLocalInventoryStocktake(
     if (!Number.isFinite(l.actualQty) || l.actualQty < 0) {
       throw new Error(`الكمية الفعلية للصنف «${item.name}» لا يمكن أن تكون سالبة.`);
     }
+    assertUnitQty(l.actualQty, item.unit, `الكمية الفعلية للصنف «${item.name}»`, { allowZero: true });
     const bookQty = getLocalBranchStockQty(state, branchId, item);
     const actualQty = roundQty(l.actualQty);
     const diffQty = roundQty(actualQty - bookQty);
@@ -1891,7 +1909,9 @@ export function createLocalSaleInvoice(payload: {
   }
 
   for (const line of payload.lines) {
-    if (!itemMap.has(line.itemId)) throw new Error('الصنف غير موجود في المخزون.');
+    const item = itemMap.get(line.itemId);
+    if (!item) throw new Error('الصنف غير موجود في المخزون.');
+    assertUnitQty(line.qty, item.unit, `كمية الصنف «${item.name}»`);
   }
 
   for (const [itemId, totalNeeded] of neededByItem.entries()) {
@@ -2312,6 +2332,7 @@ export function updateLocalSaleInvoice(
         ? `${catalogItem.name} (${line.sizeName})`
         : (oldSnap?.itemName ?? catalogItem?.name ?? 'صنف');
     const unit = catalogItem?.unit ?? oldSnap?.unit ?? 'كجم';
+    assertUnitQty(line.qty, unit, `كمية الصنف «${itemName}»`);
     const costPrice =
       typeof line.costPrice === 'number' && Number.isFinite(line.costPrice) && line.costPrice >= 0
         ? roundMoney(line.costPrice)
@@ -2749,6 +2770,7 @@ export function createLocalPurchaseInvoice(payload: {
   for (const line of payload.lines) {
     const item = itemMap.get(line.itemId);
     if (!item) throw new Error('أحد الأصناف المختارة غير موجود.');
+    assertUnitQty(line.qty, item.unit, `كمية الصنف «${item.name}»`);
     const qty = roundQty(Math.max(0.01, line.qty));
     const hasExplicitTotal =
       typeof line.lineTotal === 'number' && Number.isFinite(line.lineTotal) && line.lineTotal >= 0;
@@ -2975,6 +2997,7 @@ export function updateLocalPurchaseInvoice(
     const oldSnap = oldLineSnapMap.get(line.itemId);
     const itemName = catalogItem?.name ?? oldSnap?.itemName ?? 'صنف';
     const unit = catalogItem?.unit ?? oldSnap?.unit ?? 'كجم';
+    assertUnitQty(line.qty, unit, `كمية الصنف «${itemName}»`);
 
     const qty = roundQty(Math.max(0.01, line.qty));
     const hasExplicitTotal =
@@ -3529,19 +3552,29 @@ export function buildLocalShopRestoreBundle(
     const name = clampStr(String(rawItem.name || ''), SCHEMA_LIMITS.ITEM_NAME_MAX);
     if (!name) continue;
     seenItemIds.add(id);
-    const stockQty = roundQty(Math.max(0, Number(rawItem.stockQty) || 0));
+    const unit = FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم';
+    const rawStockNum = Math.max(0, Number(rawItem.stockQty) || 0);
+    const rawOpeningNum = Math.max(
+      0,
+      rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : rawStockNum,
+    );
+    const rawMinNum = Math.max(0, Number(rawItem.minStock) || 0);
+    assertUnitQty(rawStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    assertUnitQty(rawOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    assertUnitQty(rawMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    const stockQty = roundQty(rawStockNum);
     const barcode = rawItem.barcode !== undefined ? clampStr(String(rawItem.barcode), SCHEMA_LIMITS.BARCODE_MAX) : undefined;
     nextItems.push({
       id,
       ownerId: LOCAL_OFFLINE_UID,
       name,
       category: sanitizeCategory(rawItem.category),
-      unit: FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم',
+      unit,
       buyPrice: roundMoney(Math.max(0, Number(rawItem.buyPrice) || 0)),
       sellPrice: roundMoney(Math.max(0, Number(rawItem.sellPrice) || 0)),
-      openingStock: roundQty(Math.max(0, rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : stockQty)),
+      openingStock: roundQty(rawOpeningNum),
       stockQty,
-      minStock: roundQty(Math.max(0, Number(rawItem.minStock) || 0)),
+      minStock: roundQty(rawMinNum),
       imageUrl: clampStr(String(rawItem.imageUrl || ''), SCHEMA_LIMITS.ITEM_IMAGE_URL_MAX),
       ...(barcode !== undefined ? { barcode } : {}),
       active: rawItem.active !== false,
@@ -3976,16 +4009,34 @@ export function buildLocalShopRestoreBundle(
     branchStock: Array.isArray(backup.branchStock)
       ? backup.branchStock
           .filter((e) => e && isConcreteBranchId(e.branchId) && typeof e.itemId === 'string' && e.itemId)
-          .map((e) => ({
-            id: makeBranchStockDocId(e.branchId, e.itemId),
-            ownerId: LOCAL_OFFLINE_UID,
-            branchId: e.branchId,
-            itemId: e.itemId,
-            itemName: clampStr(String(e.itemName || ''), 120),
-            unit: e.unit,
-            stockQty: roundQty(Number(e.stockQty) || 0),
-            minStock: Math.max(0, roundQty(Number(e.minStock) || 0)),
-          }))
+          .map((e) => {
+            const linkedItem = nextItems.find((it) => it.id === e.itemId);
+            const resolvedUnit = linkedItem?.unit || e.unit;
+            const rawStock = Number(e.stockQty) || 0;
+            const rawMin = Math.max(0, Number(e.minStock) || 0);
+            assertUnitQty(
+              rawStock,
+              resolvedUnit,
+              `رصيد الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
+              { allowZero: true },
+            );
+            assertUnitQty(
+              rawMin,
+              resolvedUnit,
+              `حد النقص في الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
+              { allowZero: true },
+            );
+            return {
+              id: makeBranchStockDocId(e.branchId, e.itemId),
+              ownerId: LOCAL_OFFLINE_UID,
+              branchId: e.branchId,
+              itemId: e.itemId,
+              itemName: clampStr(String(e.itemName || ''), 120),
+              unit: e.unit,
+              stockQty: roundQty(rawStock),
+              minStock: Math.max(0, roundQty(rawMin)),
+            };
+          })
       : [],
     parties: nextParties,
     stocktakes: nextStocktakes,

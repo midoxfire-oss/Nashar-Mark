@@ -223,6 +223,11 @@ import {
 } from './restaurantService';
 import { emitLocalBranches, LOCAL_BRANCHES_KEY } from './branchService';
 import { assertNotReadOnly } from '../lib/readOnlyGuard';
+import {
+  duplicateBarcodeErrorMessage,
+  findDuplicateBarcodeItem,
+} from '../lib/barcodeUtils';
+import { assertUnitQty } from '../lib/qtyRules';
 
 export { computePeriodClosingPreview, buildRestaurantBackupSlice };
 
@@ -235,7 +240,7 @@ function isValidationError(error: unknown): boolean {
   return (
     error instanceof Error &&
     !error.message.includes('permission') &&
-    /أكبر من|لا يمكن|يوجد بالفعل|مستخدم بالفعل|منزلتين|ثلاث منازل|الحد الأقصى|في المستقبل|غير صالح|مكرر في الجرد/.test(
+    /أكبر من|لا يمكن|يوجد بالفعل|مستخدم بالفعل|مسجل بالفعل|أرقاماً صحيحة|أرقام صحيحة|كمية كسرية|منزلتين|ثلاث منازل|الحد الأقصى|في المستقبل|غير صالح|مكرر في الجرد/.test(
       error.message,
     )
   );
@@ -1856,11 +1861,17 @@ export async function saveFishItem(
   if (!sanitizedName) {
     throw new Error('يرجى إدخال اسم الصنف.');
   }
+  const resolvedUnit = validUnitOrDefault(input.unit);
   assertValidUnitPrice(input.buyPrice, 'سعر الشراء');
   assertValidUnitPrice(input.sellPrice, 'سعر البيع');
   assertValidStockQty(input.stockQty, 'كمية المخزون');
-  if (input.openingStock !== undefined) assertValidStockQty(input.openingStock, 'رصيد أول المدة');
+  assertUnitQty(input.stockQty, resolvedUnit, 'كمية المخزون', { allowZero: true });
+  if (input.openingStock !== undefined) {
+    assertValidStockQty(input.openingStock, 'رصيد أول المدة');
+    assertUnitQty(input.openingStock, resolvedUnit, 'رصيد أول المدة', { allowZero: true });
+  }
   assertValidStockQty(input.minStock, 'الحد الأدنى للمخزون');
+  assertUnitQty(input.minStock, resolvedUnit, 'الحد الأدنى للمخزون', { allowZero: true });
 
   const cleanCategory = sanitizeCategory(input.category);
   const cleanStock = roundQty(input.stockQty);
@@ -1903,6 +1914,19 @@ export async function saveFishItem(
         throw new Error(
           `يوجد بالفعل صنف بنفس الاسم («${String((dupDoc.data() as FishItem).name)}»). يرجى اختيار اسم مختلف.`,
         );
+      }
+    }
+    const cleanBarcode =
+      typeof optionalFields.barcode === 'string' ? optionalFields.barcode : undefined;
+    if (cleanBarcode !== undefined && cleanBarcode !== '') {
+      const existingBarcodeItems = allItemsSnap.docs.map((d) => ({
+        id: d.id,
+        name: String((d.data() as FishItem).name || ''),
+        barcode: (d.data() as FishItem).barcode || '',
+      }));
+      const dupBarcode = findDuplicateBarcodeItem(existingBarcodeItems, cleanBarcode, itemId);
+      if (dupBarcode) {
+        throw new Error(duplicateBarcodeErrorMessage(cleanBarcode, dupBarcode.name));
       }
     }
     if (input.id) {
@@ -2067,6 +2091,9 @@ export async function adjustItemStock(
     if (!prev) {
       throw new Error('الصنف المختار غير موجود بالمخزون.');
     }
+    assertUnitQty(newStockQty, validUnitOrDefault(prev.unit), `كمية الصنف «${prev.name}»`, {
+      allowZero: true,
+    });
 
     let prevQty = roundQty(prev.stockQty);
     if (!isMainBranch) {
@@ -2498,6 +2525,13 @@ export async function commitInventoryStocktake(
         throw new Error('أحد الأصناف المختارة غير موجود بالمخزون.');
       }
       const item = snap.data() as Omit<FishItem, 'id'>;
+      const itemUnit = validUnitOrDefault(item.unit);
+      assertUnitQty(
+        payload.lines[i].actualQty,
+        itemUnit,
+        `الكمية الفعلية للصنف «${item.name}»`,
+        { allowZero: true },
+      );
       const bookQty = isMainBranch ? roundQty(item.stockQty) : branchStockMap.get(snap.id) ?? 0;
       const actualQty = roundQty(payload.lines[i].actualQty);
       const diffQty = roundQty(actualQty - bookQty);
@@ -2751,6 +2785,7 @@ export async function createSaleInvoice(
 
     for (const line of payload.lines) {
       const item = itemDataMap.get(line.itemId)!;
+      assertUnitQty(line.qty, item.unit, `كمية الصنف «${item.name}»`);
       const qty = roundQty(Math.max(0.001, line.qty));
       const hasExplicitTotal =
         typeof line.lineTotal === 'number' && Number.isFinite(line.lineTotal) && line.lineTotal >= 0;
@@ -3229,6 +3264,7 @@ export async function updateSaleInvoice(
           ? `${catalogItem.name} (${line.sizeName})`
           : (oldSnap?.itemName ?? catalogItem?.name ?? 'صنف');
       const unit = catalogItem?.unit ?? oldSnap?.unit ?? 'كجم';
+      assertUnitQty(line.qty, unit, `كمية الصنف «${itemName}»`);
       const costPrice =
         typeof line.costPrice === 'number' && Number.isFinite(line.costPrice) && line.costPrice >= 0
           ? roundMoney(line.costPrice)
@@ -3908,6 +3944,7 @@ export async function createPurchaseInvoice(
 
     for (const line of payload.lines) {
       const item = itemMap.get(line.itemId)!;
+      assertUnitQty(line.qty, item.unit, `كمية الصنف «${item.name}»`);
       const qty = roundQty(Math.max(0.01, line.qty));
       const hasExplicitTotal =
         typeof line.lineTotal === 'number' && Number.isFinite(line.lineTotal) && line.lineTotal >= 0;
@@ -4182,6 +4219,7 @@ export async function updatePurchaseInvoice(
       const oldSnap = oldLineSnapshotMap.get(line.itemId);
       const itemName = catalogItem?.name ?? oldSnap?.itemName ?? 'صنف';
       const unit = catalogItem?.unit ?? oldSnap?.unit ?? 'كجم';
+      assertUnitQty(line.qty, unit, `كمية الصنف «${itemName}»`);
 
       const qty = roundQty(Math.max(0.01, line.qty));
       const hasExplicitTotal =
@@ -5543,6 +5581,8 @@ export async function restoreShopBackup(
 
     let itemsRestored = 0;
     const seenItemIds = new Set<string>();
+    const restoredItemUnitById = new Map<string, FishUnit>();
+    const restoredItemNameById = new Map<string, string>();
     for (const rawItem of backup.items || []) {
       if (!rawItem || typeof rawItem !== 'object') continue;
       const name = clampStr(String(rawItem.name || ''), SCHEMA_LIMITS.ITEM_NAME_MAX);
@@ -5550,7 +5590,19 @@ export async function restoreShopBackup(
       let id = sanitizeDocId(rawItem.id, 'fish');
       if (seenItemIds.has(id)) id = generateId('fish');
       seenItemIds.add(id);
-      const stockQty = roundQty(Math.max(0, Number(rawItem.stockQty) || 0));
+      const unit = FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم';
+      const rawStockNum = Math.max(0, Number(rawItem.stockQty) || 0);
+      const rawOpeningNum = Math.max(
+        0,
+        rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : rawStockNum,
+      );
+      const rawMinNum = Math.max(0, Number(rawItem.minStock) || 0);
+      assertUnitQty(rawStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(rawOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(rawMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      restoredItemUnitById.set(id, unit);
+      restoredItemNameById.set(id, name);
+      const stockQty = roundQty(rawStockNum);
       const itemRef = doc(db, 'shops', uid, 'items', id);
       const barcode = rawItem.barcode !== undefined ? clampStr(String(rawItem.barcode), SCHEMA_LIMITS.BARCODE_MAX) : undefined;
       ops.push((batch) => {
@@ -5558,14 +5610,12 @@ export async function restoreShopBackup(
           ownerId: uid,
           name,
           category: sanitizeCategory(rawItem.category),
-          unit: FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم',
+          unit,
           buyPrice: roundMoney(Math.max(0, Number(rawItem.buyPrice) || 0)),
           sellPrice: roundMoney(Math.max(0, Number(rawItem.sellPrice) || 0)),
-          openingStock: roundQty(
-            Math.max(0, rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : stockQty),
-          ),
+          openingStock: roundQty(rawOpeningNum),
           stockQty,
-          minStock: roundQty(Math.max(0, Number(rawItem.minStock) || 0)),
+          minStock: roundQty(rawMinNum),
           imageUrl: clampStr(String(rawItem.imageUrl || ''), SCHEMA_LIMITS.ITEM_IMAGE_URL_MAX),
           ...(barcode !== undefined ? { barcode } : {}),
           active: rawItem.active !== false,
@@ -6139,12 +6189,18 @@ export async function restoreShopBackup(
     }
     for (const e of backup.branchStock || []) {
       if (!e || !isConcreteBranchId(e.branchId) || !e.itemId) continue;
+      const resolvedUnit = restoredItemUnitById.get(e.itemId) || validUnitOrDefault(e.unit);
+      const rawStock = Math.max(0, Number(e.stockQty) || 0);
+      const rawMin = Math.max(0, Number(e.minStock) || 0);
+      const labelName = clampStr(String(e.itemName || restoredItemNameById.get(e.itemId) || e.itemId), 100) || e.itemId;
+      assertUnitQty(rawStock, resolvedUnit, `رصيد الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(rawMin, resolvedUnit, `حد النقص في الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
       ops.push((batch) => {
         batch.set(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(e.branchId, e.itemId)), {
           ownerId: uid, branchId: e.branchId, itemId: e.itemId,
-          itemName: clampStr(String(e.itemName || e.itemId), 100) || e.itemId,
-          unit: validUnitOrDefault(e.unit), stockQty: Math.max(0, roundQty(Number(e.stockQty) || 0)),
-          minStock: Math.max(0, roundQty(Number(e.minStock) || 0)), updatedAt: serverTimestamp(),
+          itemName: labelName,
+          unit: validUnitOrDefault(e.unit), stockQty: Math.max(0, roundQty(rawStock)),
+          minStock: Math.max(0, roundQty(rawMin)), updatedAt: serverTimestamp(),
         });
       });
     }

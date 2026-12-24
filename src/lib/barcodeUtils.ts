@@ -17,6 +17,89 @@ export function normalizeBarcodeDigits(input: string): string {
     .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
 }
 
+/**
+ * Canonical key for barcode uniqueness checks and scanning lookups.
+ * Normalizes Arabic/Persian digits, strips whitespace, and lowercases.
+ */
+export function normalizeBarcodeKey(input?: string | null): string {
+  return normalizeBarcodeDigits(String(input ?? ''))
+    .trim()
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+export interface BarcodeItemLike {
+  id: string;
+  name: string;
+  barcode?: string | null;
+  active?: boolean;
+}
+
+export interface DuplicateBarcodeGroup<T extends BarcodeItemLike = BarcodeItemLike> {
+  key: string;
+  barcode: string;
+  items: T[];
+}
+
+/** Returns another item already using the same normalized barcode, or null. */
+export function findDuplicateBarcodeItem<T extends BarcodeItemLike>(
+  items: readonly T[],
+  barcode: string | undefined | null,
+  excludeItemId?: string,
+): T | null {
+  const key = normalizeBarcodeKey(barcode);
+  if (!key) return null;
+  return (
+    items.find(
+      (it) => it.id !== excludeItemId && normalizeBarcodeKey(it.barcode) === key,
+    ) || null
+  );
+}
+
+/** Returns all items matching any candidate barcode key (to detect ambiguous duplicates on scan). */
+export function findBarcodeMatches<T extends BarcodeItemLike>(
+  items: readonly T[],
+  candidates: ReadonlySet<string>,
+  activeOnly = true,
+): T[] {
+  const normalizedCandidates = new Set<string>();
+  for (const c of candidates) {
+    const key = normalizeBarcodeKey(c);
+    if (key) normalizedCandidates.add(key);
+  }
+  if (normalizedCandidates.size === 0) return [];
+  return items.filter((it) => {
+    if (activeOnly && it.active === false) return false;
+    const key = normalizeBarcodeKey(it.barcode);
+    return key !== '' && normalizedCandidates.has(key);
+  });
+}
+
+/** Groups items that share the same normalized non-empty barcode (groups of 2+). */
+export function findDuplicateBarcodeGroups<T extends BarcodeItemLike>(
+  items: readonly T[],
+): DuplicateBarcodeGroup<T>[] {
+  const map = new Map<string, DuplicateBarcodeGroup<T>>();
+  for (const it of items) {
+    const raw = String(it.barcode ?? '').trim();
+    const key = normalizeBarcodeKey(raw);
+    if (!key) continue;
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(it);
+    } else {
+      map.set(key, { key, barcode: raw, items: [it] });
+    }
+  }
+  return Array.from(map.values())
+    .filter((g) => g.items.length >= 2)
+    .sort((a, b) => a.barcode.localeCompare(b.barcode));
+}
+
+export function duplicateBarcodeErrorMessage(barcode: string, existingName: string): string {
+  return `لا يمكن حفظ الباركود «${barcode.trim()}» لأنه مسجل بالفعل للصنف «${existingName}». غيّر الباركود أو اتركه فارغاً.`;
+}
+
 export interface WeightBreakdownInput {
   grossWeight: number;
   tareWeight?: number;

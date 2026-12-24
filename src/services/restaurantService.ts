@@ -44,6 +44,7 @@ import {
   normalizeDuplicateNameKey,
   restoreLocalBranchStockDelta,
 } from './localOfflineStore';
+import { assertUnitQty } from '../lib/qtyRules';
 import {
   SCHEMA_LIMITS,
   type AuditActor,
@@ -504,6 +505,7 @@ export async function createStockBatch(
   if (!Number.isFinite(input.qty) || input.qty <= 0) {
     throw new Error('كمية دفعة المخزون يجب أن تكون أكبر من صفر.');
   }
+  assertUnitQty(input.qty, input.unit, `كمية دفعة الصنف «${input.itemName}»`);
   assertValidUnitPrice(input.unitCost, 'تكلفة وحدة الدفعة');
   const id = generateId('bat');
   const qty = roundQty(input.qty);
@@ -1223,6 +1225,7 @@ export async function recordBatchWaste(params: {
   if (!Number.isFinite(params.qty) || params.qty <= 0) {
     throw new Error('كمية الإتلاف يجب أن تكون أكبر من صفر.');
   }
+  assertUnitQty(params.qty, target.unit, `كمية إتلاف الصنف «${target.itemName}»`);
   if (roundQty(params.qty) > roundQty(target.qtyRemaining) + 0.0005) {
     throw new Error(
       `كمية الإتلاف (${roundQty(params.qty)}) أكبر من المتبقي في الدفعة (${roundQty(target.qtyRemaining)}).`,

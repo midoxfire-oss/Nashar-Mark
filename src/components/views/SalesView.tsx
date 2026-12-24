@@ -19,7 +19,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { parseScannedBarcode } from '../../lib/barcodeUtils';
+import { findBarcodeMatches, parseScannedBarcode } from '../../lib/barcodeUtils';
+import {
+  defaultQtyForUnit,
+  isWholeNumberUnit,
+  quickQuantitiesForUnit,
+  validateUnitQty,
+} from '../../lib/qtyRules';
 import { BarcodeScannerModal } from '../BarcodeScannerModal';
 import { VoiceOrderModal, type ParsedVoiceOrderResult } from '../VoiceOrderModal';
 import { findLockedClosingForDate, formatLockedPeriodError } from '../../lib/closingUtils';
@@ -228,7 +234,7 @@ export function SalesView({
   const [saleBranchConfirmed, setSaleBranchConfirmed] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState('');
   const [draftSizeId, setDraftSizeId] = useState('');
-  const [draftQty, setDraftQty] = useState('');
+  const [draftQty, setDraftQty] = useState('1');
   const [draftPrice, setDraftPrice] = useState('');
   const [draftTotal, setDraftTotal] = useState('');
   const [draftLastEdited, setDraftLastEdited] = useState<'price' | 'total'>('price');
@@ -539,10 +545,11 @@ export function SalesView({
     setSuccessMsg(null);
     const found = itemById.get(id);
     if (found) {
+      const nextQtyStr = String(defaultQtyForUnit(found.unit));
+      setDraftQty(nextQtyStr);
       setDraftPrice(String(found.sellPrice));
       setDraftLastEdited('price');
-      const q = parsePositive(draftQty);
-      setDraftTotal(q > 0 ? String(roundMoney(q * found.sellPrice)) : '');
+      setDraftTotal(String(roundMoney(Number(nextQtyStr) * found.sellPrice)));
       setTimeout(() => {
         const el = document.getElementById('sale-draft-qty') as HTMLInputElement | null;
         el?.focus();
@@ -605,21 +612,21 @@ export function SalesView({
     }
   }
 
-  function handleAddDraftLine() {
+  function handleAddDraftLine(): boolean {
     setErrorMsg(null);
     setSuccessMsg(null);
     if (!selectedItemId) {
       setErrorMsg('اختر صنفاً من القائمة أولاً.');
-      return;
+      return false;
     }
     const item = itemById.get(selectedItemId);
-    if (!item) return;
+    if (!item) return false;
 
     const hasRecipe = recipeByDishId.has(item.id);
     const effectiveStock = getEffectiveStock(item);
     if (!hasRecipe && effectiveStock <= 0) {
       setErrorMsg(`الصنف "${item.name}" غير متوفر حالياً بالمخزون.`);
-      return;
+      return false;
     }
 
     const q = parsePositive(draftQty);
@@ -629,7 +636,13 @@ export function SalesView({
           ? `يرجى كتابة الكمية للصنف "${item.name}" أولاً.`
           : `كمية الصنف "${item.name}" غير صحيحة؛ اكتب رقماً أكبر من صفر.`,
       );
-      return;
+      return false;
+    }
+
+    const qtyErr = validateUnitQty(q, item.unit, `كمية الصنف "${item.name}"`);
+    if (qtyErr) {
+      setErrorMsg(qtyErr);
+      return false;
     }
 
     if (!hasRecipe) {
@@ -641,7 +654,7 @@ export function SalesView({
         setErrorMsg(
           `المتوفر من "${item.name}" هو ${formatQty(effectiveStock)} ${item.unit} فقط.`,
         );
-        return;
+        return false;
       }
     }
 
@@ -655,40 +668,40 @@ export function SalesView({
       updateCartQtyInput(lineKey, String(combinedQty));
       setSelectedItemId('');
       setDraftSizeId('');
-      setDraftQty('');
+      setDraftQty('1');
       setDraftPrice('');
       setDraftTotal('');
       setDraftLastEdited('price');
-      return;
+      return true;
     }
 
     if (cart.length >= SCHEMA_LIMITS.MAX_INVOICE_LINES) {
       setErrorMsg('الحد الأقصى للأصناف في الفاتورة الواحدة هو 30 صنفاً.');
-      return;
+      return false;
     }
 
     const rawPriceNum = draftPrice.trim() === '' ? (selectedSize ? selectedSize.sellPrice : item.sellPrice) : parseNumberInput(draftPrice);
     if (!Number.isFinite(rawPriceNum) || rawPriceNum < 0) {
       setErrorMsg('سعر البيع يجب أن يكون رقماً صفراً أو أكبر، ولا يمكن أن يكون سالباً.');
-      return;
+      return false;
     }
     if (rawPriceNum > MAX_UNIT_PRICE) {
       setErrorMsg(
         `سعر البيع كبير جداً (${formatMoney(rawPriceNum, shop.currency)}). الحد الأقصى لسعر الوحدة ${formatMoney(MAX_UNIT_PRICE, shop.currency)}؛ راجع الرقم قبل الإضافة.`,
       );
-      return;
+      return false;
     }
     if (draftLastEdited === 'total' && draftTotal.trim() !== '') {
       const rawTotalNum = parseNumberInput(draftTotal);
       if (!Number.isFinite(rawTotalNum) || rawTotalNum < 0) {
         setErrorMsg('إجمالي الصنف يجب أن يكون رقماً صفراً أو أكبر، ولا يمكن أن يكون سالباً.');
-        return;
+        return false;
       }
       if (rawTotalNum / q > MAX_UNIT_PRICE) {
         setErrorMsg(
           `إجمالي الصنف كبير جداً؛ سعر الوحدة الناتج يتجاوز الحد الأقصى ${formatMoney(MAX_UNIT_PRICE, shop.currency)}. راجع الكمية والإجمالي.`,
         );
-        return;
+        return false;
       }
     }
 
@@ -714,10 +727,11 @@ export function SalesView({
     ]);
     setSelectedItemId('');
     setDraftSizeId('');
-    setDraftQty('');
+    setDraftQty('1');
     setDraftPrice('');
     setDraftTotal('');
     setDraftLastEdited('price');
+    return true;
   }
 
   function handleBarcodeScan(e: React.FormEvent) {
@@ -737,16 +751,30 @@ export function SalesView({
         .filter((x): x is string => Boolean(x))
         .map((x) => x.toLowerCase()),
     );
-    const matched = items.find(
-      (it) => it.active && it.barcode && candidates.has(it.barcode.trim().toLowerCase()),
-    );
-    if (!matched) {
+    const matches = findBarcodeMatches(items, candidates, true);
+    if (matches.length === 0) {
       setErrorMsg(`لم يتم العثور على صنف بالباركود "${raw}".`);
       setBarcodeInput('');
       return;
     }
+    if (matches.length > 1) {
+      const names = matches.map((m) => `«${m.name}»`).join('، ');
+      setErrorMsg(
+        `الباركود "${raw}" مكرر ومرتبط بأكثر من صنف (${names}). تم منع الإضافة التلقائية — افتح شاشة الأصناف لتعديل الباركود المكرر أو اختر الصنف يدوياً.`,
+      );
+      setBarcodeInput('');
+      return;
+    }
+    const matched = matches[0];
     const isWeight = Boolean(parsed.isWeightBarcode && parsed.weightKg && parsed.weightKg > 0);
-    const qtyToAdd = isWeight ? roundQty(parsed.weightKg!) : 1;
+    if (isWeight && isWholeNumberUnit(matched.unit)) {
+      setErrorMsg(
+        `الصنف «${matched.name}» وحدته «قطعة» ولا يقبل باركود وزن كسري (${formatQty(parsed.weightKg!)}).`,
+      );
+      setBarcodeInput('');
+      return;
+    }
+    const qtyToAdd = isWeight ? roundQty(parsed.weightKg!) : defaultQtyForUnit(matched.unit);
     const hasRecipe = recipeByDishId.has(matched.id);
     const effectiveStock = getEffectiveStock(matched);
     const existingQty = cart
@@ -821,7 +849,12 @@ export function SalesView({
       const matchedSize = recipe?.sizes?.find(
         (s) => (ln.sizeId && s.id === ln.sizeId) || (ln.sizeName && s.name === ln.sizeName),
       );
-      const qtyToAdd = roundQty(ln.qty > 0 ? ln.qty : 1);
+      const qtyToAdd = roundQty(ln.qty > 0 ? ln.qty : defaultQtyForUnit(matched.unit));
+      const voiceQtyErr = validateUnitQty(qtyToAdd, matched.unit, `كمية «${matched.name}»`);
+      if (voiceQtyErr) {
+        warnings.push(voiceQtyErr);
+        continue;
+      }
       const sizeId = matchedSize?.id;
       const sizeName = matchedSize?.name;
       const sizeMultiplier = matchedSize?.multiplier;
@@ -911,6 +944,12 @@ export function SalesView({
         if (c.lineKey !== lineKey) return c;
         const effectiveStock = getEffectiveStock(c.item);
         const q = parsePositive(rawQty);
+        if (q > 0) {
+          const qtyErr = validateUnitQty(q, c.item.unit, `كمية الصنف "${c.item.name}"`);
+          if (qtyErr) {
+            setErrorMsg(qtyErr);
+          }
+        }
         if (!recipeByDishId.has(c.item.id) && q > effectiveStock) {
           setErrorMsg(
             `المتوفر من "${c.item.name}" هو ${formatQty(effectiveStock)} ${c.item.unit} فقط.`,
@@ -1005,7 +1044,7 @@ export function SalesView({
     setCart([]);
     setSelectedItemId('');
     setDraftSizeId('');
-    setDraftQty('');
+    setDraftQty('1');
     setDraftPrice('');
     setDraftTotal('');
     setDraftLastEdited('price');
@@ -1141,9 +1180,10 @@ export function SalesView({
     // explicitly so the drafted line is not silently dropped.
     if (selectedItemId && parsePositive(draftQty) > 0) {
       if (cart.length === 0) {
-        handleAddDraftLine();
-        setErrorMsg(null);
-        setSuccessMsg('تمت إضافة الصنف المكتوب في خانة الإضافة إلى الفاتورة؛ اضغط حفظ مرة أخرى لإصدارها.');
+        if (handleAddDraftLine()) {
+          setErrorMsg(null);
+          setSuccessMsg('تمت إضافة الصنف المكتوب في خانة الإضافة إلى الفاتورة؛ اضغط حفظ مرة أخرى لإصدارها.');
+        }
         return;
       }
       const draftItem = itemById.get(selectedItemId);
@@ -1167,6 +1207,11 @@ export function SalesView({
             ? `يرجى كتابة الكمية للصنف "${line.item.name}" أولاً.`
             : `كمية الصنف "${line.item.name}" غير صحيحة؛ اكتب رقماً أكبر من صفر.`,
         );
+        return;
+      }
+      const unitQtyErr = validateUnitQty(rawQ, line.item.unit, `كمية الصنف "${line.item.name}"`);
+      if (unitQtyErr) {
+        setErrorMsg(unitQtyErr);
         return;
       }
       if (!recipeByDishId.has(line.item.id) && rawQ > effectiveStock) {
@@ -1849,8 +1894,10 @@ export function SalesView({
                   <input
                     id="sale-draft-qty"
                     type="text"
-                    inputMode="decimal"
-                    placeholder="0.5"
+                    inputMode={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 'numeric' : 'decimal'}
+                    step={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 1 : 'any'}
+                    min={isWholeNumberUnit(itemById.get(selectedItemId)?.unit) ? 1 : 0.001}
+                    placeholder="1"
                     value={draftQty}
                     onChange={(e) => handleDraftQtyChange(e.target.value)}
                     className="w-full px-2 py-1.5 text-xs font-mono font-bold tabular-nums border border-slate-300 rounded-lg bg-white"
@@ -1933,7 +1980,7 @@ export function SalesView({
                 {selectedItemId && (
                   <div className="md:col-span-12 flex items-center gap-1.5 flex-wrap pt-1">
                     <span className="text-[11px] text-slate-500">كمية سريعة:</span>
-                    {[0.25, 0.5, 1, 2, 5].map((w) => (
+                    {quickQuantitiesForUnit(itemById.get(selectedItemId)?.unit).map((w) => (
                       <button
                         key={w}
                         type="button"
@@ -1994,10 +2041,10 @@ export function SalesView({
                               <input
                                 id={`sale-qty-${line.lineKey}`}
                                 type="text"
-                                inputMode="decimal"
-                                step="any"
-                                min="0.001"
-                                placeholder="0.5"
+                                inputMode={isWholeNumberUnit(line.item.unit) ? 'numeric' : 'decimal'}
+                                step={isWholeNumberUnit(line.item.unit) ? 1 : 'any'}
+                                min={isWholeNumberUnit(line.item.unit) ? 1 : 0.001}
+                                placeholder="1"
                                 value={line.qtyInput}
                                 onChange={(e) => updateCartQtyInput(line.lineKey, e.target.value)}
                                 className={`w-20 mx-auto px-1.5 py-1 text-center font-mono font-bold tabular-nums border rounded ${

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { formatMoney, formatQty, roundMoney, roundQty, todayDateStr } from '../../lib/format';
 import { formatMovementKindLabel } from '../../lib/businessTypes';
+import { isWholeNumberUnit, validateUnitQty } from '../../lib/qtyRules';
 import { isLocalOfflineUid } from '../../services/localOfflineStore';
 import { createStockBatch, recordBatchWaste } from '../../services/restaurantService';
 import {
@@ -146,6 +147,11 @@ export function BatchesView({
       setFeedback({ type: 'err', text: 'اختر الصنف وأدخل كمية صحيحة أكبر من صفر.' });
       return;
     }
+    const unitErr = validateUnitQty(numQty, item.unit, `كمية الدفعة للصنف "${item.name}"`);
+    if (unitErr) {
+      setFeedback({ type: 'err', text: unitErr });
+      return;
+    }
     setSaving(true);
     try {
       const resolvedUnitCost =
@@ -205,6 +211,11 @@ export function BatchesView({
     const numQty = Number(wasteQty);
     if (!Number.isFinite(numQty) || numQty <= 0 || numQty > wasteTarget.qtyRemaining) {
       setFeedback({ type: 'err', text: 'الكمية غير صالحة أو تتجاوز المتبقي في الدفعة.' });
+      return;
+    }
+    const wasteUnitErr = validateUnitQty(numQty, wasteTarget.unit, `كمية الإتلاف للصنف "${wasteTarget.itemName}"`);
+    if (wasteUnitErr) {
+      setFeedback({ type: 'err', text: wasteUnitErr });
       return;
     }
     if (!wasteReason.trim()) {
@@ -384,8 +395,9 @@ export function BatchesView({
             <input
               type="number"
               required
-              min={0.001}
-              step="any"
+              inputMode={isWholeNumberUnit(itemMap.get(itemId)?.unit) ? 'numeric' : 'decimal'}
+              min={isWholeNumberUnit(itemMap.get(itemId)?.unit) ? 1 : 0.001}
+              step={isWholeNumberUnit(itemMap.get(itemId)?.unit) ? 1 : 'any'}
               dir="ltr"
               value={qty}
               onChange={(e) => setQty(e.target.value)}
@@ -658,9 +670,10 @@ export function BatchesView({
               <input
                 type="number"
                 required
-                min={0.001}
+                inputMode={isWholeNumberUnit(wasteTarget.unit) ? 'numeric' : 'decimal'}
+                min={isWholeNumberUnit(wasteTarget.unit) ? 1 : 0.001}
                 max={wasteTarget.qtyRemaining}
-                step="any"
+                step={isWholeNumberUnit(wasteTarget.unit) ? 1 : 'any'}
                 dir="ltr"
                 value={wasteQty}
                 onChange={(e) => setWasteQty(e.target.value)}

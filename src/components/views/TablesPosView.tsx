@@ -20,7 +20,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { parseScannedBarcode } from '../../lib/barcodeUtils';
+import { findBarcodeMatches, parseScannedBarcode } from '../../lib/barcodeUtils';
+import {
+  defaultQtyForUnit,
+  isWholeNumberUnit,
+  validateUnitQty,
+} from '../../lib/qtyRules';
 import { BarcodeScannerModal } from '../BarcodeScannerModal';
 import { VoiceOrderModal, type ParsedVoiceOrderResult } from '../VoiceOrderModal';
 import { findLockedClosingForDate, formatLockedPeriodError } from '../../lib/closingUtils';
@@ -515,7 +520,12 @@ export function TablesPosView({
     qtyToAdd = 1,
   ) {
     if (!activeOrder) return;
-    const safeAdd = roundQty(qtyToAdd > 0 ? qtyToAdd : 1);
+    const safeAdd = roundQty(qtyToAdd > 0 ? qtyToAdd : defaultQtyForUnit(item.unit));
+    const unitErr = validateUnitQty(safeAdd, item.unit, `كمية الصنف "${item.name}"`);
+    if (unitErr) {
+      setFeedback({ type: 'err', text: unitErr });
+      return;
+    }
     const price = sizePrice !== undefined ? sizePrice : item.sellPrice;
     const existingUnsentIdx = activeOrder.lines.findIndex(
       (l) => !l.sentToKitchen && l.itemId === item.id && (l.sizeName || '') === (sizeName || '') && !l.kitchenNote,
@@ -567,7 +577,12 @@ export function TablesPosView({
       const matchedSize = recipe?.sizes?.find(
         (s) => (ln.sizeId && s.id === ln.sizeId) || (ln.sizeName && s.name === ln.sizeName),
       );
-      const safeAdd = roundQty(ln.qty > 0 ? ln.qty : 1);
+      const safeAdd = roundQty(ln.qty > 0 ? ln.qty : defaultQtyForUnit(matched.unit));
+      const voiceErr = validateUnitQty(safeAdd, matched.unit, `كمية «${matched.name}»`);
+      if (voiceErr) {
+        warnings.push(voiceErr);
+        continue;
+      }
       const sizeName = matchedSize?.name || '';
       const sizeMult = matchedSize?.multiplier || 1;
       const unitPrice = matchedSize?.sellPrice ?? matched.sellPrice;
@@ -653,20 +668,31 @@ export function TablesPosView({
         .filter((x): x is string => Boolean(x))
         .map((x) => x.toLowerCase()),
     );
-    const matched = items.find(
-      (i) =>
-        i.active &&
-        i.itemKind !== 'خام ومخزون' &&
-        i.barcode &&
-        candidates.has(i.barcode.trim().toLowerCase()),
-    );
+    const sellableItems = items.filter((i) => i.itemKind !== 'خام ومخزون');
+    const matches = findBarcodeMatches(sellableItems, candidates, true);
     setBarcodeInput('');
-    if (!matched) {
+    if (matches.length === 0) {
       setFeedback({ type: 'err', text: `لم يتم العثور على صنف بالباركود "${raw}".` });
       return;
     }
-    const qtyToAdd =
-      parsed.isWeightBarcode && parsed.weightKg && parsed.weightKg > 0 ? roundQty(parsed.weightKg) : 1;
+    if (matches.length > 1) {
+      const names = matches.map((m) => `«${m.name}»`).join('، ');
+      setFeedback({
+        type: 'err',
+        text: `الباركود "${raw}" مكرر ومرتبط بأكثر من صنف (${names}). افتح شاشة الأصناف لتعديل الباركود المكرر أو اختر الصنف يدوياً.`,
+      });
+      return;
+    }
+    const matched = matches[0];
+    const isWeight = Boolean(parsed.isWeightBarcode && parsed.weightKg && parsed.weightKg > 0);
+    if (isWeight && isWholeNumberUnit(matched.unit)) {
+      setFeedback({
+        type: 'err',
+        text: `الصنف «${matched.name}» وحدته «قطعة» ولا يقبل باركود وزن كسري (${formatQty(parsed.weightKg!)}).`,
+      });
+      return;
+    }
+    const qtyToAdd = isWeight ? roundQty(parsed.weightKg!) : defaultQtyForUnit(matched.unit);
     await handleAddLine(matched, undefined, undefined, undefined, qtyToAdd);
     setFeedback({
       type: 'ok',

@@ -59,6 +59,13 @@ import {
   suggestItemImagesWithAI,
 } from '../../lib/itemImages';
 import {
+  duplicateBarcodeErrorMessage,
+  findDuplicateBarcodeGroups,
+  findDuplicateBarcodeItem,
+  normalizeBarcodeKey,
+} from '../../lib/barcodeUtils';
+import { isWholeNumberUnit, validateUnitQty } from '../../lib/qtyRules';
+import {
   adjustItemStock,
   batchUpdateItemImages,
   commitInventoryStocktake,
@@ -117,7 +124,11 @@ function normalizeNameKey(raw: string): string {
 }
 
 // Returns an Arabic error for a stock-count field, or null when valid.
-function stockCountError(raw: string | undefined, itemName: string): string | null {
+function stockCountError(
+  raw: string | undefined,
+  itemName: string,
+  unit?: string,
+): string | null {
   if (raw === undefined || raw.trim() === '') {
     return `اكتب الرصيد الفعلي للصنف "${itemName}" قبل اعتماد الجرد؛ لا يمكن ترك خانة الجرد فارغة.`;
   }
@@ -131,6 +142,10 @@ function stockCountError(raw: string | undefined, itemName: string): string | nu
   if (n > MAX_STOCK_QTY) {
     return `الرصيد الفعلي للصنف "${itemName}" كبير جداً؛ راجع الرقم قبل اعتماد الجرد.`;
   }
+  const unitErr = validateUnitQty(n, unit, `الرصيد الفعلي للصنف "${itemName}"`, {
+    allowZero: true,
+  });
+  if (unitErr) return unitErr;
   return null;
 }
 
@@ -344,7 +359,7 @@ export function ItemsView({
     const q = stocktakeSearch.trim().toLowerCase();
     const allRows = items.map((item) => {
       const raw = countsByItemId[item.id];
-      const countError = stockCountError(raw, item.name);
+      const countError = stockCountError(raw, item.name, item.unit);
       const parsed = raw === undefined ? NaN : parseNumberInput(raw);
       const actualQty = roundQty(
         countError ? item.stockQty : Math.max(0, parsed),
@@ -402,15 +417,20 @@ export function ItemsView({
     );
   }, [items, name, editingItem]);
 
-  const duplicateBarcodeItem = useMemo(() => {
-    const key = barcode.trim().toLowerCase();
-    if (!key) return null;
-    return (
-      items.find(
-        (it) => it.id !== editingItem?.id && (it.barcode || '').trim().toLowerCase() === key,
-      ) || null
-    );
-  }, [items, barcode, editingItem]);
+  const duplicateBarcodeItem = useMemo(
+    () => findDuplicateBarcodeItem(items, barcode, editingItem?.id),
+    [items, barcode, editingItem],
+  );
+
+  const duplicateBarcodeGroups = useMemo(
+    () => findDuplicateBarcodeGroups(items),
+    [items],
+  );
+
+  const duplicateBarcodeKeySet = useMemo(
+    () => new Set(duplicateBarcodeGroups.map((g) => g.key)),
+    [duplicateBarcodeGroups],
+  );
 
   function openNewModal() {
     if (!canEditItems) return;
@@ -615,6 +635,24 @@ export function ItemsView({
     const parsedStock = stockQty.trim() === '' ? 0 : parseNumberInput(stockQty);
     const parsedMin = minStock.trim() === '' ? 0 : parseNumberInput(minStock);
 
+    const qtyChecks: Array<[string, number]> = [
+      ['رصيد أول المدة', parsedOpening],
+      ['الرصيد الحالي', parsedStock],
+      ['حد النقص', parsedMin],
+    ];
+    for (const [label, val] of qtyChecks) {
+      const unitErr = validateUnitQty(val, unit, label, { allowZero: true });
+      if (unitErr) {
+        setFormError(unitErr);
+        return;
+      }
+    }
+
+    if (duplicateBarcodeItem) {
+      setFormError(duplicateBarcodeErrorMessage(barcode, duplicateBarcodeItem.name));
+      return;
+    }
+
     if (duplicateNameItem && duplicateNameConfirmedFor !== normalizeNameKey(name)) {
       setDuplicateNameConfirmedFor(normalizeNameKey(name));
       setFormError(
@@ -671,7 +709,7 @@ export function ItemsView({
       return;
     }
     const liveItem = items.find((it) => it.id === stockModalItem.id) || stockModalItem;
-    const error = stockCountError(newStockInput, liveItem.name);
+    const error = stockCountError(newStockInput, liveItem.name, liveItem.unit);
     if (error) {
       setStockAdjustError(error.replace('قبل اعتماد الجرد', 'قبل تحديث الرصيد').replace('خانة الجرد', 'خانة الرصيد'));
       return;
@@ -1006,6 +1044,59 @@ export function ItemsView({
               </div>
             )}
 
+            {duplicateBarcodeGroups.length > 0 && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-xs text-rose-950 space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-rose-900">
+                      يوجد {duplicateBarcodeGroups.length} باركود مكرر بين أصناف حالية — يجب تنظيفها لتجنب بيع الصنف الخطأ
+                    </div>
+                    <p className="text-[11px] text-rose-800">
+                      لن يسمح النظام بحفظ أي باركود مكرر جديد، وتم إيقاف الإضافة التلقائية بالمسح للأصناف المكررة حتى يتم تعديلها.
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1.5 pr-6">
+                  {duplicateBarcodeGroups.map((group) => (
+                    <div
+                      key={group.key}
+                      className="flex flex-wrap items-center gap-2 bg-white border border-rose-200 rounded-lg px-2.5 py-1.5"
+                    >
+                      <span
+                        className="font-mono font-bold text-[11px] text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded"
+                        dir="ltr"
+                      >
+                        #{group.barcode}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {group.items.map((dupItem) => (
+                          <span
+                            key={dupItem.id}
+                            className="inline-flex items-center gap-1.5 text-[11px] text-slate-800 bg-slate-50 border border-slate-200 rounded px-2 py-0.5"
+                          >
+                            <span className="font-semibold">{dupItem.name}</span>
+                            {canEditItems && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(dupItem)}
+                                className="text-sky-700 hover:text-sky-900 font-bold underline cursor-pointer"
+                              >
+                                تعديل
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               <button
                 type="button"
@@ -1147,9 +1238,17 @@ export function ItemsView({
                                     </span>
                                   )}
                                   {item.barcode && (
-                                    <span className="font-mono text-[10px] text-slate-500 mr-1.5" dir="ltr">
-                                      #{item.barcode}
-                                    </span>
+                                    <>
+                                      <span className="font-mono text-[10px] text-slate-500 mr-1.5" dir="ltr">
+                                        #{item.barcode}
+                                      </span>
+                                      {duplicateBarcodeKeySet.has(normalizeBarcodeKey(item.barcode)) && (
+                                        <span className="inline-flex items-center gap-0.5 mr-1.5 px-1.5 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-bold whitespace-nowrap">
+                                          <AlertTriangle className="w-2.5 h-2.5" />
+                                          باركود مكرر
+                                        </span>
+                                      )}
+                                    </>
                                   )}
                                 </div>
                               </div>
@@ -1467,8 +1566,9 @@ export function ItemsView({
                         </td>
                         <td className="py-2.5 px-4 text-center">
                           <input
-                            type="text" inputMode="decimal"
-                            step="0.01"
+                            type="text"
+                            inputMode={isWholeNumberUnit(item.unit) ? 'numeric' : 'decimal'}
+                            step={isWholeNumberUnit(item.unit) ? '1' : '0.01'}
                             min="0"
                             value={countsByItemId[item.id] ?? String(item.stockQty)}
                             aria-invalid={Boolean(countError)}
@@ -1658,10 +1758,18 @@ export function ItemsView({
                       type="text"
                       maxLength={SCHEMA_LIMITS.BARCODE_MAX}
                       value={barcode}
-                      onChange={(e) => setBarcode(e.target.value)}
+                      aria-invalid={Boolean(duplicateBarcodeItem)}
+                      onChange={(e) => {
+                        setBarcode(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
                       dir="ltr"
                       placeholder="مثال: 62212345 أو PLU: 00123"
-                      className="flex-1 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
+                      className={`flex-1 px-3 py-2 text-sm font-mono border rounded-lg focus:outline-none focus:ring-2 ${
+                        duplicateBarcodeItem
+                          ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
+                          : 'border-slate-200 focus:ring-sky-600'
+                      }`}
                     />
                     <button
                       type="button"
@@ -1674,8 +1782,8 @@ export function ItemsView({
                     </button>
                   </div>
                   {duplicateBarcodeItem && (
-                    <p role="alert" className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-semibold text-amber-900">
-                      تنبيه: هذا الباركود مسجل بالفعل للصنف «{duplicateBarcodeItem.name}». تأكد قبل الحفظ حتى لا يتكرر الباركود على صنفين.
+                    <p role="alert" className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-[11px] font-bold text-rose-800">
+                      ممنوع الحفظ: هذا الباركود مسجل بالفعل للصنف «{duplicateBarcodeItem.name}». غيّر الباركود أو اتركه فارغاً.
                     </p>
                   )}
                 </div>
@@ -1942,8 +2050,9 @@ export function ItemsView({
                     رصيد أول المدة
                   </label>
                   <input
-                    type="text" inputMode="decimal"
-                    step="0.01"
+                    type="text"
+                    inputMode={isWholeNumberUnit(unit) ? 'numeric' : 'decimal'}
+                    step={isWholeNumberUnit(unit) ? '1' : '0.01'}
                     min="0"
                     required
                     value={openingStock}
@@ -1960,8 +2069,9 @@ export function ItemsView({
                     الرصيد الحالي
                   </label>
                   <input
-                    type="text" inputMode="decimal"
-                    step="0.01"
+                    type="text"
+                    inputMode={isWholeNumberUnit(unit) ? 'numeric' : 'decimal'}
+                    step={isWholeNumberUnit(unit) ? '1' : '0.01'}
                     min="0"
                     required
                     value={stockQty}
@@ -1974,8 +2084,9 @@ export function ItemsView({
                     حد النقص
                   </label>
                   <input
-                    type="text" inputMode="decimal"
-                    step="0.01"
+                    type="text"
+                    inputMode={isWholeNumberUnit(unit) ? 'numeric' : 'decimal'}
+                    step={isWholeNumberUnit(unit) ? '1' : '0.01'}
                     min="0"
                     required
                     value={minStock}
@@ -2084,8 +2195,9 @@ export function ItemsView({
                   الرصيد الفعلي الجديد ({stockModalItem.unit})
                 </label>
                 <input
-                  type="text" inputMode="decimal"
-                  step="0.01"
+                  type="text"
+                  inputMode={isWholeNumberUnit(stockModalItem.unit) ? 'numeric' : 'decimal'}
+                  step={isWholeNumberUnit(stockModalItem.unit) ? '1' : '0.01'}
                   min="0"
                   required
                   value={newStockInput}
