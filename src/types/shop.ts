@@ -299,6 +299,9 @@ export interface FishItem {
   itemKind?: ItemKind;
   taxExempt?: boolean;
   showInMenu?: boolean; // absent = shown (existing items stay in menu)
+  offerPrice?: number; // scheduled offer, 0/absent = none
+  offerStartsAt?: string; // YYYY-MM-DD
+  offerEndsAt?: string;
   businessType?: BusinessType;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

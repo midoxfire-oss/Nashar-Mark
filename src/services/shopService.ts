@@ -747,6 +747,9 @@ export function sanitizedItemDoc(
   if (item.itemKind && ['عادي', 'طبق بيع', 'خام ومخزون'].includes(item.itemKind)) doc.itemKind = item.itemKind;
   if (item.taxExempt !== undefined) doc.taxExempt = Boolean(item.taxExempt);
   if (item.showInMenu !== undefined) doc.showInMenu = Boolean(item.showInMenu);
+  if (item.offerPrice !== undefined) doc.offerPrice = clampNum(item.offerPrice, 1_000_000);
+  if (typeof item.offerStartsAt === 'string') doc.offerStartsAt = /^\d{4}-\d{2}-\d{2}$/.test(item.offerStartsAt) ? item.offerStartsAt : '';
+  if (typeof item.offerEndsAt === 'string') doc.offerEndsAt = /^\d{4}-\d{2}-\d{2}$/.test(item.offerEndsAt) ? item.offerEndsAt : '';
   if (item.businessType && ['seafood', 'meat', 'poultry', 'grills', 'general', 'cafe'].includes(item.businessType)) {
     doc.businessType = item.businessType;
   }
@@ -1857,6 +1860,9 @@ export async function saveFishItem(
     showInMenu?: boolean;
     businessType?: BusinessType | null;
     isDemo?: boolean;
+    offerPrice?: number;
+    offerStartsAt?: string;
+    offerEndsAt?: string;
   },
   actor?: AuditActor,
 ): Promise<string> {
@@ -1907,6 +1913,9 @@ export async function saveFishItem(
     optionalFields.businessType = deleteField();
   }
   if (input.isDemo !== undefined) optionalFields.isDemo = Boolean(input.isDemo);
+  if (input.offerPrice !== undefined) optionalFields.offerPrice = roundMoney(Math.max(0, Number(input.offerPrice) || 0));
+  if (input.offerStartsAt !== undefined) optionalFields.offerStartsAt = /^\d{4}-\d{2}-\d{2}$/.test(input.offerStartsAt) ? input.offerStartsAt : '';
+  if (input.offerEndsAt !== undefined) optionalFields.offerEndsAt = /^\d{4}-\d{2}-\d{2}$/.test(input.offerEndsAt) ? input.offerEndsAt : '';
 
   try {
     // Duplicate item-name guard (legacy duplicates edited unchanged still pass).
@@ -4858,21 +4867,7 @@ export async function seedSampleFishCatalog(
       });
     }
 
-    const demoCurrency = await resolveShopCurrency(uid);
-    const txId = generateId('tx');
-    batch.set(doc(db, 'shops', uid, 'treasury', txId), {
-      ownerId: uid,
-      type: 'وارد',
-      category: 'رأس مال',
-      amount: 15000,
-      description: 'رصيد افتتاحي للخزينة (تجريبي)',
-      referenceType: 'manual',
-      referenceId: '',
-      txDate: todayDateStr(),
-      isDemo: true,
-      currency: demoCurrency,
-      createdAt: serverTimestamp(),
-    });
+    // No demo opening capital: a fake 15000 treasury balance misled reports.
 
     addAuditLogToBatch(batch, uid, {
       actor,
@@ -4880,7 +4875,7 @@ export async function seedSampleFishCatalog(
       entityType: 'النظام',
       entityId: 'demo-seed',
       entityLabel: 'وضع التجربة',
-      details: `إضافة أصناف ورصيد افتتاحي تجريبي لنشاط ${activityCfg.shortLabel} (8 أصناف + حركة خزينة)`,
+      details: `إضافة أصناف تجريبية لنشاط ${activityCfg.shortLabel} (8 أصناف)`,
     });
 
     await commitFirestoreWrite(batch.commit());
@@ -5762,6 +5757,9 @@ export async function restoreShopBackup(
             : {}),
           ...(rawItem.taxExempt !== undefined ? { taxExempt: Boolean(rawItem.taxExempt) } : {}),
           ...(rawItem.showInMenu !== undefined ? { showInMenu: Boolean(rawItem.showInMenu) } : {}),
+      ...(typeof rawItem.offerPrice === 'number' && Number.isFinite(rawItem.offerPrice) ? { offerPrice: Math.max(0, Math.min(1000000, rawItem.offerPrice)) } : {}),
+      ...(typeof rawItem.offerStartsAt === 'string' ? { offerStartsAt: /^\d{4}-\d{2}-\d{2}$/.test(rawItem.offerStartsAt) ? rawItem.offerStartsAt : '' } : {}),
+      ...(typeof rawItem.offerEndsAt === 'string' ? { offerEndsAt: /^\d{4}-\d{2}-\d{2}$/.test(rawItem.offerEndsAt) ? rawItem.offerEndsAt : '' } : {}),
           ...(isValidBusinessType(rawItem.businessType) ? { businessType: rawItem.businessType } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -6257,6 +6255,7 @@ export async function restoreShopBackup(
       ops.push((batch) => {
         batch.set(doc(db, 'shops', uid, 'closings', id), {
           ownerId: uid,
+          branchId: typeof rawClosing.branchId === 'string' && isConcreteBranchId(rawClosing.branchId) ? rawClosing.branchId : MAIN_BRANCH_ID,
           fromDate: sanitizeDateStr(rawClosing.fromDate),
           toDate: sanitizeDateStr(rawClosing.toDate),
           salesCount: Math.max(0, Math.round(Number(rawClosing.salesCount) || 0)),

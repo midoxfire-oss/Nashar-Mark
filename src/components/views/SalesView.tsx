@@ -31,6 +31,7 @@ import { VoiceOrderModal, type ParsedVoiceOrderResult } from '../VoiceOrderModal
 import { findLockedClosingForDate, formatLockedPeriodError } from '../../lib/closingUtils';
 import { commissionLabel, computeDeliveryCommission, getDeliveryPlatformOptions, type CommissionType } from '../../lib/deliveryPlatforms';
 import { validateSalePricing } from '../../lib/discountGuard';
+import { effectiveSellPrice } from '../../lib/offers';
 import {
   collapseDuplicateTablePrefix,
   exportCsv,
@@ -547,9 +548,9 @@ export function SalesView({
     if (found) {
       const nextQtyStr = String(defaultQtyForUnit(found.unit));
       setDraftQty(nextQtyStr);
-      setDraftPrice(String(found.sellPrice));
+      setDraftPrice(String(effectiveSellPrice(found)));
       setDraftLastEdited('price');
-      setDraftTotal(String(roundMoney(Number(nextQtyStr) * found.sellPrice)));
+      setDraftTotal(String(roundMoney(Number(nextQtyStr) * effectiveSellPrice(found))));
       setTimeout(() => {
         const el = document.getElementById('sale-draft-qty') as HTMLInputElement | null;
         el?.focus();
@@ -566,7 +567,7 @@ export function SalesView({
     if (!found) return;
     const recipe = recipeByDishId.get(found.id);
     const size = recipe?.sizes.find((s) => s.id === sizeId);
-    const nextPrice = size ? size.sellPrice : found.sellPrice;
+    const nextPrice = size ? size.sellPrice : effectiveSellPrice(found);
     setDraftPrice(String(nextPrice));
     setDraftLastEdited('price');
     const q = parsePositive(draftQty);
@@ -680,7 +681,7 @@ export function SalesView({
       return false;
     }
 
-    const rawPriceNum = draftPrice.trim() === '' ? (selectedSize ? selectedSize.sellPrice : item.sellPrice) : parseNumberInput(draftPrice);
+    const rawPriceNum = draftPrice.trim() === '' ? (selectedSize ? selectedSize.sellPrice : effectiveSellPrice(item)) : parseNumberInput(draftPrice);
     if (!Number.isFinite(rawPriceNum) || rawPriceNum < 0) {
       setErrorMsg('سعر البيع يجب أن يكون رقماً صفراً أو أكبر، ولا يمكن أن يكون سالباً.');
       return false;
@@ -720,7 +721,7 @@ export function SalesView({
         sizeName: selectedSize?.name,
         sizeMultiplier: selectedSize?.multiplier,
         qtyInput: draftQty,
-        unitPriceInput: draftPrice !== '' ? draftPrice : String(selectedSize ? selectedSize.sellPrice : item.sellPrice),
+        unitPriceInput: draftPrice !== '' ? draftPrice : String(selectedSize ? selectedSize.sellPrice : effectiveSellPrice(item)),
         lineTotalInput: t,
         lastEdited: draftLastEdited,
       },
@@ -817,8 +818,8 @@ export function SalesView({
           lineKey,
           item: matched,
           qtyInput: String(qtyToAdd),
-          unitPriceInput: String(matched.sellPrice),
-          lineTotalInput: String(roundMoney(qtyToAdd * matched.sellPrice)),
+          unitPriceInput: String(effectiveSellPrice(matched)),
+          lineTotalInput: String(roundMoney(qtyToAdd * effectiveSellPrice(matched))),
           lastEdited: 'price',
           ...(isWeight ? { grossWeight: qtyToAdd, netWeight: qtyToAdd } : {}),
         },
@@ -858,7 +859,7 @@ export function SalesView({
       const sizeId = matchedSize?.id;
       const sizeName = matchedSize?.name;
       const sizeMultiplier = matchedSize?.multiplier;
-      const unitPrice = matchedSize?.sellPrice ?? matched.sellPrice;
+      const unitPrice = matchedSize?.sellPrice ?? effectiveSellPrice(matched);
       const hasRecipe = Boolean(recipe);
       const effectiveStock = getEffectiveStock(matched);
       const existingTotalQty = nextCart
@@ -1243,7 +1244,7 @@ export function SalesView({
         : line.sizeName
           ? recipe?.sizes.find((s) => s.name === line.sizeName)
           : undefined;
-      const catalogPrice = size ? size.sellPrice : line.item.sellPrice;
+      const catalogPrice = size ? size.sellPrice : effectiveSellPrice(line.item);
       pricingLines.push({
         itemId: line.item.id,
         itemName: line.item.name,

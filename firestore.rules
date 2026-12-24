@@ -305,7 +305,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'name', 'category', 'unit', 'buyPrice', 'sellPrice', 'openingStock',
           'stockQty', 'minStock', 'imageUrl', 'barcode', 'active', 'isDemo', 'itemKind', 'taxExempt', 'showInMenu',
-          'businessType', 'createdAt', 'updatedAt'
+          'businessType', 'offerPrice', 'offerStartsAt', 'offerEndsAt', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
@@ -324,6 +324,8 @@ service cloud.firestore {
         (!('taxExempt' in data) || data.taxExempt is bool) &&
         (!('showInMenu' in data) || data.showInMenu is bool) &&
         (!('businessType' in data) || (data.businessType is string && data.businessType in ['seafood', 'meat', 'poultry', 'grills', 'general', 'cafe'])) &&
+        data.get('offerPrice', 0) is number && data.get('offerPrice', 0) >= 0 && data.get('offerPrice', 0) <= 1000000 &&
+        isOptionalDateStr(data, 'offerStartsAt') && isOptionalDateStr(data, 'offerEndsAt') &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
