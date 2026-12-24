@@ -6,6 +6,7 @@ import {
   getDocFromServer,
   getDocs,
   getDocsFromServer,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -42,6 +43,7 @@ import {
   isLocalOfflineUid,
   LOCAL_OFFLINE_UID,
   normalizeDuplicateNameKey,
+  incrementLocalItemStock,
   restoreLocalBranchStockDelta,
 } from './localOfflineStore';
 import { assertUnitQty } from '../lib/qtyRules';
@@ -498,6 +500,9 @@ export async function createStockBatch(
     notes?: string;
     actorName?: string;
     branchId?: string;
+    /** Manual batch entry adds to item stock; purchase batches must not (purchase already did). */
+    addToStock?: boolean;
+    minStock?: number;
   },
 ): Promise<string> {
   assertNotReadOnly();
@@ -550,6 +555,7 @@ export async function createStockBatch(
       createdAt: ts,
     });
     saveRestState(state);
+    if (input.addToStock) incrementLocalItemStock(payload.itemId, qty, branchId);
     return id;
   }
 
@@ -580,6 +586,14 @@ export async function createStockBatch(
       actorName: clampStr(input.actorName || 'المدير العام', 80) || 'المدير العام',
       createdAt: serverTimestamp(),
     });
+    if (input.addToStock) {
+      if (branchId === MAIN_BRANCH_ID) {
+        batch.update(doc(db, 'shops', uid, 'items', payload.itemId), { stockQty: increment(qty), updatedAt: serverTimestamp() });
+      }
+      batch.set(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, payload.itemId)),
+        { ownerId: uid, branchId, itemId: payload.itemId, itemName: payload.itemName, unit: payload.unit, stockQty: increment(qty), minStock: Math.max(0, Number(input.minStock) || 0), updatedAt: serverTimestamp() },
+        { merge: true });
+    }
     await commitRestWrite(batch.commit());
     return id;
   } catch (err) {

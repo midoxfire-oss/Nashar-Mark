@@ -1055,18 +1055,23 @@ function MainWorkspace({
     if (!uid) return;
     if (isReadOnlyLicense) {
       showToast(READ_ONLY_ERROR_MESSAGE, 'error');
-      return;
+      throw new Error(READ_ONLY_ERROR_MESSAGE);
     }
-    if (!permissions.canManageSettings && !permissions.canChangeBusinessType) {
+    // During onboarding no staff is active yet (manager PIN just set), so the
+    // permission flags are still the default cashier set — the wizard seed
+    // must not fail there. Throw (not return) so callers don't advance as if
+    // the catalog loaded.
+    const inOnboarding = !shop?.onboardingCompleted;
+    if (!inOnboarding && !permissions.canManageSettings && !permissions.canChangeBusinessType) {
       showToast('ليس لديك صلاحية إضافة بيانات تجريبية.', 'error');
-      return;
+      throw new Error('صلاحية غير كافية لتحميل الأصناف التجريبية.');
     }
     const rawTarget = targetType ?? (shop ? resolveBusinessType(shop.businessType) : undefined);
     const effectiveType =
       rawTarget && !isActivityAllowedByLicense(rawTarget, allowedActivities)
         ? getPrimaryAllowedActivity(allowedActivities, 'seafood')
         : rawTarget && shop && resolveBusinessType(shop.businessType) !== rawTarget
-          ? permissions.canChangeBusinessType
+          ? permissions.canChangeBusinessType || !shop.onboardingCompleted
             ? rawTarget
             : resolveBusinessType(shop.businessType)
           : rawTarget;
@@ -1074,7 +1079,7 @@ function MainWorkspace({
       effectiveType &&
       shop &&
       resolveBusinessType(shop.businessType) !== effectiveType &&
-      permissions.canChangeBusinessType &&
+      (permissions.canChangeBusinessType || !shop.onboardingCompleted) &&
       isActivityAllowedByLicense(effectiveType, allowedActivities)
     ) {
       await updateShopProfile(uid, { businessType: effectiveType }, actor);

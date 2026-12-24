@@ -167,10 +167,8 @@ export function BatchesView({
         notes,
         actorName: actor.name,
         branchId: batchBranchId,
-      });
-      await adjustItemStock(uid, item.id, roundQty(item.stockQty + numQty), actor, {
-        skipAudit: true,
-        branchId: batchBranchId,
+        addToStock: true,
+        minStock: item.minStock,
       });
       await logAuditEvent(uid, {
         actor,

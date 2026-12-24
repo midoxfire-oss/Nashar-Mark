@@ -1,0 +1,18 @@
+import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { effectiveSellPrice, hasActiveOffer } from '../src/lib/offers';
+const item={sellPrice:20,offerPrice:15,offerStartsAt:'2026-12-25',offerEndsAt:'2026-12-31'};
+assert.equal(effectiveSellPrice(item,'2026-12-24'),20);
+assert.equal(effectiveSellPrice(item,'2026-12-25'),15);
+assert.equal(effectiveSellPrice(item,'2026-12-31'),15);
+assert.equal(effectiveSellPrice(item,'2027-01-01'),20);
+assert.equal(hasActiveOffer(item,'2026-12-26'),true);
+assert.equal(effectiveSellPrice({sellPrice:20,offerPrice:25},'2026-12-26'),20);
+assert.equal(effectiveSellPrice({sellPrice:20,offerPrice:0},'2026-12-26'),20);
+const read=(f:string)=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
+assert(!read('src/services/shopService.ts').includes('amount: 15000'));
+assert(!read('src/services/localOfflineStore.ts').includes('amount: 15000'));
+assert(read('src/App.tsx').includes("throw new Error('صلاحية غير كافية لتحميل الأصناف التجريبية.')"));
+assert(read('src/components/views/BatchesView.tsx').includes('addToStock: true'));
+assert(read('firestore.rules').includes("'offerPrice', 'offerStartsAt', 'offerEndsAt'"));
+console.log('test-hyper-fixes: all passed');

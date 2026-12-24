@@ -505,7 +505,7 @@ export function prepareUploadDoc(
     if (typeof data.imageUrl === 'string' && data.imageUrl.length > 45000) delete data.imageUrl;
     if (typeof data.barcode === 'string') data.barcode = data.barcode.slice(0, 64);
     // Drop unknown legacy keys the rules whitelist rejects.
-    const allowed = new Set(['ownerId','name','category','unit','buyPrice','sellPrice','openingStock','stockQty','minStock','imageUrl','barcode','active','isDemo','itemKind','taxExempt','showInMenu','businessType']);
+    const allowed = new Set(['ownerId','name','category','unit','buyPrice','sellPrice','openingStock','stockQty','minStock','imageUrl','barcode','active','isDemo','itemKind','taxExempt','showInMenu','businessType','offerPrice','offerStartsAt','offerEndsAt']);
     for (const k of Object.keys(data)) if (!allowed.has(k)) delete data[k];
     if (data.itemKind !== undefined && !['عادي','طبق بيع','خام ومخزون'].includes(String(data.itemKind))) delete data.itemKind;
     if (data.businessType !== undefined && !['seafood','meat','poultry','grills','general','cafe'].includes(String(data.businessType))) delete data.businessType;

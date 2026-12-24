@@ -452,7 +452,7 @@ function defaultState(): LocalDbState {
       idleLockMinutes: 5,
       onboardingCompleted: false,
       market: 'EG',
-      taxEnabled: false,
+      taxEnabled: true, // matches EG preset; wizard market choice overwrites
       taxRate: 14,
       taxInclusive: true,
       taxRegistrationNumber: '',
@@ -1315,6 +1315,9 @@ export function saveLocalFishItem(
     showInMenu?: boolean;
     businessType?: BusinessType | null;
     isDemo?: boolean;
+    offerPrice?: number;
+    offerStartsAt?: string;
+    offerEndsAt?: string;
   },
   actor?: AuditActor,
 ): string {
@@ -1374,6 +1377,9 @@ export function saveLocalFishItem(
     ...(input.showInMenu !== undefined ? { showInMenu: Boolean(input.showInMenu) } : {}),
     ...(isValidBusinessType(input.businessType) ? { businessType: input.businessType } : {}),
     ...(input.isDemo !== undefined ? { isDemo: Boolean(input.isDemo) } : {}),
+    ...(input.offerPrice !== undefined ? { offerPrice: roundMoney(Math.max(0, Number(input.offerPrice) || 0)) } : {}),
+    ...(input.offerStartsAt !== undefined ? { offerStartsAt: /^\d{4}-\d{2}-\d{2}$/.test(input.offerStartsAt) ? input.offerStartsAt : '' } : {}),
+    ...(input.offerEndsAt !== undefined ? { offerEndsAt: /^\d{4}-\d{2}-\d{2}$/.test(input.offerEndsAt) ? input.offerEndsAt : '' } : {}),
   };
 
   if (input.id) {
@@ -1474,6 +1480,14 @@ export function batchUpdateLocalItemImages(
     saveState(state);
   }
   return count;
+}
+
+export function incrementLocalItemStock(itemId: string, delta: number, branchId?: string): void {
+  const state = loadState();
+  const item = state.items.find((i) => i.id === itemId);
+  if (!item) throw new Error('الصنف المختار غير موجود بالمخزون.');
+  const branch = resolveWriteBranchId(branchId);
+  adjustLocalItemStock(itemId, roundQty(getLocalBranchStockQty(state, branch, item) + delta), undefined, { skipAudit: true, branchId: branch });
 }
 
 export function adjustLocalItemStock(
@@ -3452,20 +3466,7 @@ export function seedLocalSampleFishCatalog(
     });
   }
 
-  state.treasury.push({
-    id: generateId('tx'),
-    ownerId: LOCAL_OFFLINE_UID,
-    type: 'وارد',
-    category: 'رأس مال',
-    amount: 15000,
-    description: 'رصيد افتتاحي للخزينة (تجريبي)',
-    referenceType: 'manual',
-    referenceId: '',
-    txDate: todayDateStr(),
-    isDemo: true,
-    currency: clampStr(state.shop.currency || 'ج.م', SCHEMA_LIMITS.CURRENCY_MAX) || 'ج.م',
-    createdAt: ts,
-  });
+  // No demo opening capital: a fake 15000 treasury balance misled reports.
 
   pushLocalAuditLog(state, ts, {
     actor,
@@ -3473,7 +3474,7 @@ export function seedLocalSampleFishCatalog(
     entityType: 'النظام',
     entityId: 'demo-seed',
     entityLabel: 'وضع التجربة',
-    details: `إضافة أصناف ورصيد افتتاحي تجريبي لنشاط ${cfg.shortLabel} (8 أصناف + حركة خزينة)`,
+    details: `إضافة أصناف تجريبية لنشاط ${cfg.shortLabel} (8 أصناف)`,
   });
 
   saveState(state);
@@ -3721,6 +3722,9 @@ export function buildLocalShopRestoreBundle(
         : {}),
       ...(rawItem.taxExempt !== undefined ? { taxExempt: Boolean(rawItem.taxExempt) } : {}),
       ...(rawItem.showInMenu !== undefined ? { showInMenu: Boolean(rawItem.showInMenu) } : {}),
+      ...(typeof rawItem.offerPrice === 'number' && Number.isFinite(rawItem.offerPrice) ? { offerPrice: Math.max(0, Math.min(1000000, rawItem.offerPrice)) } : {}),
+      ...(typeof rawItem.offerStartsAt === 'string' ? { offerStartsAt: /^\d{4}-\d{2}-\d{2}$/.test(rawItem.offerStartsAt) ? rawItem.offerStartsAt : '' } : {}),
+      ...(typeof rawItem.offerEndsAt === 'string' ? { offerEndsAt: /^\d{4}-\d{2}-\d{2}$/.test(rawItem.offerEndsAt) ? rawItem.offerEndsAt : '' } : {}),
       ...(isValidBusinessType(rawItem.businessType) ? { businessType: rawItem.businessType } : {}),
       createdAt: ts,
       updatedAt: ts,
@@ -4101,6 +4105,7 @@ export function buildLocalShopRestoreBundle(
     nextClosings.push({
       id,
       ownerId: LOCAL_OFFLINE_UID,
+      branchId: typeof rawClosing.branchId === 'string' && isConcreteBranchId(rawClosing.branchId) ? rawClosing.branchId : MAIN_BRANCH_ID,
       fromDate: cleanDate(rawClosing.fromDate),
       toDate: cleanDate(rawClosing.toDate),
       salesCount: Math.max(0, Math.round(Number(rawClosing.salesCount) || 0)),
