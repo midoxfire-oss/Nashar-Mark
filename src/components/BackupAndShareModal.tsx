@@ -21,7 +21,15 @@ import {
   formatNumberingMigrationReport,
 } from '../lib/invoiceNumbers';
 import { openExternalUrl, whatsappTextUrl } from '../lib/sharePdf';
-import { todayDateStr } from '../lib/format';
+import { formatQty, todayDateStr } from '../lib/format';
+import {
+  buildDefaultMigrationValues,
+  inspectLegacyPieceFractions,
+  type PieceMigrationApproval,
+  type PieceMigrationPreview,
+  type PieceMigrationRoundingMode,
+} from '../lib/backupMigration';
+import { isWholeNumber } from '../lib/qtyRules';
 import { isLocalOfflineUid } from '../services/localOfflineStore';
 import { isLicenseReadOnly, READ_ONLY_ERROR_MESSAGE } from '../lib/readOnlyGuard';
 import { verifyAnyManagerPin } from '../lib/staffAuth';
@@ -129,6 +137,12 @@ export function BackupAndShareModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingBackup, setPendingBackup] = useState<ShopBackupPayload | null>(null);
+  const [originalBackupRaw, setOriginalBackupRaw] = useState<string>('');
+  const [originalBackupFileName, setOriginalBackupFileName] = useState<string>('');
+  const [migrationPreview, setMigrationPreview] = useState<PieceMigrationPreview | null>(null);
+  const [migrationValueInputs, setMigrationValueInputs] = useState<Record<string, string>>({});
+  const [migrationApproved, setMigrationApproved] = useState(false);
+  const [migrationNote, setMigrationNote] = useState('');
   const [safetyBackupDownloaded, setSafetyBackupDownloaded] = useState(false);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
   const [backupPin, setBackupPin] = useState('');
@@ -265,13 +279,57 @@ export function BackupAndShareModal({
     }
   }
 
-  function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    setStatusMessage(null);
+  function resetPendingRestoreState() {
     setPendingBackup(null);
+    setOriginalBackupRaw('');
+    setOriginalBackupFileName('');
+    setMigrationPreview(null);
+    setMigrationValueInputs({});
+    setMigrationApproved(false);
+    setMigrationNote('');
     setSafetyBackupDownloaded(false);
     setRestoreConfirmed(false);
     setBackupPin('');
     setBackupPinVerified(false);
+  }
+
+  function applyBulkMigrationRounding(mode: PieceMigrationRoundingMode) {
+    if (!migrationPreview) return;
+    const defaults = buildDefaultMigrationValues(migrationPreview, mode);
+    const nextInputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(defaults)) {
+      nextInputs[k] = String(v);
+    }
+    setMigrationValueInputs(nextInputs);
+    setMigrationApproved(false);
+  }
+
+  function handleDownloadOriginalBackup() {
+    if (!originalBackupRaw) return;
+    const blob = new Blob([originalBackupRaw], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const base = originalBackupFileName ? originalBackupFileName.replace(/\.json$/i, '') : `backup-${todayDateStr()}`;
+    link.download = `${base}-original.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function parseMigrationWholeQty(raw: string | undefined): number | null {
+    if (raw === undefined || raw.trim() === '') return null;
+    const normalized = raw
+      .trim()
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+    const num = Number(normalized);
+    if (!Number.isFinite(num) || num < 0 || !isWholeNumber(num)) return null;
+    return Math.round(num);
+  }
+
+  function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    setStatusMessage(null);
+    resetPendingRestoreState();
     setLastRestoreResult(null);
     if (isLicenseReadOnly()) {
       setStatusMessage({ type: 'error', text: READ_ONLY_ERROR_MESSAGE });
@@ -288,7 +346,7 @@ export function BackupAndShareModal({
 
     const reader = new FileReader();
     reader.onerror = () => {
-      setPendingBackup(null);
+      resetPendingRestoreState();
       setStatusMessage({
         type: 'error',
         text: 'تعذر قراءة الملف المختار. تأكد أنه ملف نصي (JSON) سليم وغير تالف.',
@@ -299,13 +357,23 @@ export function BackupAndShareModal({
         const text = String(reader.result || '');
         const parsed = parseShopBackup(text);
         if (requireBackupManagerPin && !backupHasManagerProof(parsed.staff)) {
-          setPendingBackup(null);
+          resetPendingRestoreState();
           setStatusMessage({ type: 'error', text: SETUP_RESTORE_NO_PROOF_MESSAGE });
           return;
         }
+        const preview = inspectLegacyPieceFractions(parsed);
+        const defaults = buildDefaultMigrationValues(preview, 'nearest');
+        const nextInputs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(defaults)) {
+          nextInputs[k] = String(v);
+        }
         setPendingBackup(parsed);
+        setOriginalBackupRaw(text);
+        setOriginalBackupFileName(file.name);
+        setMigrationPreview(preview);
+        setMigrationValueInputs(nextInputs);
       } catch (err) {
-        setPendingBackup(null);
+        resetPendingRestoreState();
         setStatusMessage({
           type: 'error',
           text: err instanceof Error ? err.message : 'تعذر قراءة ملف النسخة الاحتياطية.',
@@ -354,6 +422,34 @@ export function BackupAndShareModal({
       });
       return;
     }
+    const needsPieceMigration = Boolean(migrationPreview && migrationPreview.adjustments.length > 0);
+    let migrationApproval: PieceMigrationApproval | undefined;
+    if (needsPieceMigration && migrationPreview) {
+      if (!migrationApproved) {
+        setStatusMessage({
+          type: 'error',
+          text: 'راجع معاينة ترحيل كميات القطعة الكسرية وفعّل مربع الموافقة على تسوية المخزون قبل المتابعة.',
+        });
+        return;
+      }
+      const valuesByKey: Record<string, number> = {};
+      for (const adj of migrationPreview.adjustments) {
+        const parsedVal = parseMigrationWholeQty(migrationValueInputs[adj.key]);
+        if (parsedVal === null) {
+          setStatusMessage({
+            type: 'error',
+            text: `القيمة المعتمدة للصنف «${adj.itemName}» (${adj.fieldLabel}) يجب أن تكون عدداً صحيحاً صفراً أو أكبر.`,
+          });
+          return;
+        }
+        valuesByKey[adj.key] = parsedVal;
+      }
+      migrationApproval = {
+        approved: true,
+        valuesByKey,
+        ...(migrationNote.trim() ? { note: migrationNote.trim() } : {}),
+      };
+    }
     setRestoring(true);
     setStatusMessage(null);
     try {
@@ -373,10 +469,9 @@ export function BackupAndShareModal({
           closings,
         },
         actor,
+        migrationApproval,
       );
-      setPendingBackup(null);
-      setSafetyBackupDownloaded(false);
-      setRestoreConfirmed(false);
+      resetPendingRestoreState();
       setLastRestoreResult(res);
       onRestored?.();
       setStatusMessage(
@@ -387,7 +482,9 @@ export function BackupAndShareModal({
             }
           : {
               type: 'success',
-              text: 'تمت استعادة النسخة الاحتياطية بالكامل بنجاح واستُبدلت البيانات الحالية، كما سُجِّلت العملية في سجل التدقيق.',
+              text: res.migrationAdjustedCount
+                ? `تمت استعادة النسخة الاحتياطية بنجاح مع ترحيل ${res.migrationAdjustedCount} قيمة قطعة كسرية وتسجيلها كتسوية مخزون معتمدة مع الحفاظ على الفواتير الأصلية.`
+                : 'تمت استعادة النسخة الاحتياطية بالكامل بنجاح واستُبدلت البيانات الحالية، كما سُجِّلت العملية في سجل التدقيق.',
             },
       );
     } catch (err) {
@@ -723,6 +820,178 @@ export function BackupAndShareModal({
                         ستُفرغ تلك الأقسام لتطابق الملف.
                       </div>
                     )}
+                    {migrationPreview && migrationPreview.adjustments.length > 0 && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5 text-[11px] text-amber-950">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <div className="font-bold text-amber-900 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span>
+                                معاينة ترحيل كميات «قطعة» كسرية ({migrationPreview.affectedItemCount} صنف · {migrationPreview.adjustments.length} حقل)
+                              </span>
+                            </div>
+                            <p className="text-amber-900 leading-relaxed">
+                              بدلاً من رفض النسخة أو التقريب الصامت، اختر الأعداد الصحيحة لكل صنف وسيُسجَّل التصحيح كـ<strong>تسوية مخزون معتمدة</strong> مع الحفاظ على الملف الأصلي وفواتير البيع والشراء كما هي بدون تعديل.
+                            </p>
+                          </div>
+                          {originalBackupRaw && (
+                            <button
+                              type="button"
+                              onClick={handleDownloadOriginalBackup}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>حفظ الملف الأصلي</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-amber-900">تطبيق سريع:</span>
+                          <button
+                            type="button"
+                            onClick={() => applyBulkMigrationRounding('nearest')}
+                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                          >
+                            أقرب عدد صحيح
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyBulkMigrationRounding('floor')}
+                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                          >
+                            تقريب للأدنى
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyBulkMigrationRounding('ceil')}
+                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                          >
+                            تقريب للأعلى
+                          </button>
+                        </div>
+
+                        <div className="max-h-56 overflow-y-auto bg-white border border-amber-200 rounded-lg overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-amber-100/70 text-amber-950 sticky top-0">
+                              <tr>
+                                <th className="py-1.5 px-2 text-right font-semibold">الصنف</th>
+                                <th className="py-1.5 px-2 text-right font-semibold">الحقل</th>
+                                <th className="py-1.5 px-2 text-center font-semibold">الأصلي</th>
+                                <th className="py-1.5 px-2 text-center font-semibold">المعتمد</th>
+                                <th className="py-1.5 px-2 text-center font-semibold">الفرق</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-amber-100">
+                              {migrationPreview.adjustments.map((adj) => {
+                                const rawVal = migrationValueInputs[adj.key] ?? '';
+                                const parsedVal = parseMigrationWholeQty(rawVal);
+                                const diff = parsedVal !== null ? Number((parsedVal - adj.originalValue).toFixed(3)) : null;
+                                return (
+                                  <tr key={adj.key}>
+                                    <td className="py-1.5 px-2 font-semibold text-slate-900">
+                                      {adj.itemName}
+                                      {adj.branchName && (
+                                        <span className="mr-1 text-[10px] font-normal text-slate-500">
+                                          ({adj.branchName})
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-1.5 px-2 text-slate-700 whitespace-nowrap">
+                                      {adj.fieldLabel}
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center font-mono text-rose-700 font-bold tabular-nums">
+                                      {formatQty(adj.originalValue)}
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={rawVal}
+                                        aria-invalid={parsedVal === null}
+                                        onChange={(e) => {
+                                          const next = e.target.value;
+                                          setMigrationValueInputs((prev) => ({ ...prev, [adj.key]: next }));
+                                          setMigrationApproved(false);
+                                        }}
+                                        className={`w-16 mx-auto px-1.5 py-0.5 text-center font-mono font-bold tabular-nums border rounded ${
+                                          parsedVal === null
+                                            ? 'border-red-500 bg-red-50 text-red-800'
+                                            : 'border-slate-300 bg-white text-slate-900'
+                                        }`}
+                                      />
+                                    </td>
+                                    <td
+                                      className={`py-1.5 px-2 text-center font-mono font-semibold tabular-nums whitespace-nowrap ${
+                                        diff === null
+                                          ? 'text-red-600'
+                                          : diff > 0
+                                            ? 'text-emerald-700'
+                                            : 'text-rose-700'
+                                      }`}
+                                      dir="ltr"
+                                    >
+                                      {diff === null ? 'غير صحيح' : `${diff > 0 ? '+' : ''}${formatQty(diff)}`}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {migrationPreview.historicalInvoiceLines.length > 0 && (
+                          <div className="p-2 rounded bg-white border border-amber-200 text-slate-700 space-y-1">
+                            <div className="font-semibold text-slate-900">
+                              فواتير تاريخية بها كميات قطعة كسرية ({migrationPreview.historicalInvoiceLines.length} بند) — محفوظة كما هي بدون تعديل:
+                            </div>
+                            <div className="max-h-20 overflow-y-auto text-[10px] space-y-0.5">
+                              {migrationPreview.historicalInvoiceLines.slice(0, 30).map((ln, idx) => (
+                                <div key={`${ln.source}-${ln.invoiceNumber}-${idx}`} className="flex items-center justify-between gap-2">
+                                  <span>
+                                    {ln.source === 'sale' ? 'بيع' : 'شراء'} #{ln.invoiceNumber} — {ln.itemName}
+                                  </span>
+                                  <span className="font-mono font-semibold">{formatQty(ln.qty)} قطعة</span>
+                                </div>
+                              ))}
+                              {migrationPreview.historicalInvoiceLines.length > 30 && (
+                                <div className="text-slate-500">
+                                  +{migrationPreview.historicalInvoiceLines.length - 30} بند آخر محفوظ بدون تعديل.
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <input
+                          type="text"
+                          value={migrationNote}
+                          maxLength={120}
+                          onChange={(e) => setMigrationNote(e.target.value)}
+                          placeholder="ملاحظة اختيارية تُرفق بتسوية المخزون المعتمدة..."
+                          className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+
+                        <label className="flex items-start gap-2 cursor-pointer select-none font-semibold text-amber-950">
+                          <input
+                            type="checkbox"
+                            checked={migrationApproved}
+                            onChange={(e) => setMigrationApproved(e.target.checked)}
+                            className="mt-0.5 rounded border-amber-400 text-amber-700 focus:ring-amber-600"
+                          />
+                          <span>
+                            أوافق على اعتماد هذه القيم الصحيحة وتسجيل فرق المخزون كتسوية جرد رسمية معتمدة، مع الإبقاء على النسخة الأصلية والفواتير دون تغيير.
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                    {migrationPreview &&
+                      migrationPreview.adjustments.length === 0 &&
+                      migrationPreview.historicalInvoiceLines.length > 0 && (
+                        <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded px-2.5 py-1.5">
+                          ملاحظة: أرصدة الأصناف كلها صحيحة، لكن توجد {migrationPreview.historicalInvoiceLines.length} بنود في فواتير قديمة بكميات قطعة كسرية وستُحفظ الفواتير التاريخية كما هي دون أي تعديل.
+                        </div>
+                      )}
                   </div>
 
                   )}
@@ -766,9 +1035,7 @@ export function BackupAndShareModal({
                       type="button"
                       disabled={restoring}
                       onClick={() => {
-                        setPendingBackup(null);
-                        setSafetyBackupDownloaded(false);
-                        setRestoreConfirmed(false);
+                        resetPendingRestoreState();
                       }}
                       className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
@@ -776,7 +1043,20 @@ export function BackupAndShareModal({
                     </button>
                     <button
                       type="button"
-                      disabled={restoring || !safetyBackupDownloaded || !restoreConfirmed || (requireBackupManagerPin && !backupPinVerified)}
+                      disabled={
+                        restoring ||
+                        !safetyBackupDownloaded ||
+                        !restoreConfirmed ||
+                        (requireBackupManagerPin && !backupPinVerified) ||
+                        Boolean(
+                          migrationPreview &&
+                            migrationPreview.adjustments.length > 0 &&
+                            (!migrationApproved ||
+                              migrationPreview.adjustments.some(
+                                (adj) => parseMigrationWholeQty(migrationValueInputs[adj.key]) === null,
+                              )),
+                        )
+                      }
                       onClick={() => void handleConfirmRestore()}
                       className="px-4 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold cursor-pointer disabled:opacity-50"
                     >

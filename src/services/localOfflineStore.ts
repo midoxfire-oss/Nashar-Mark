@@ -103,6 +103,13 @@ import {
 } from '../lib/barcodeUtils';
 import { assertUnitQty } from '../lib/qtyRules';
 import {
+  assertOrResolvePieceMigration,
+  buildMigrationAdjustmentRecords,
+  makeBranchMigrationKey,
+  makeItemMigrationKey,
+  type PieceMigrationApproval,
+} from '../lib/backupMigration';
+import {
   isConcreteBranchId,
   MAIN_BRANCH_ID,
   makeBranchStockDocId,
@@ -3450,6 +3457,8 @@ export interface LocalShopRestoreCounts {
   staffRestored: number;
   auditLogsRestored: number;
   closingsRestored: number;
+  migrationStocktakesCreated?: number;
+  migrationAdjustedCount?: number;
 }
 
 export interface LocalShopRestoreBundle {
@@ -3458,6 +3467,7 @@ export interface LocalShopRestoreBundle {
   shouldWriteCounters: boolean;
   branchesToSave: Branch[] | null;
   counts: LocalShopRestoreCounts;
+  migrationWarning?: string;
 }
 
 /**
@@ -3467,7 +3477,9 @@ export interface LocalShopRestoreBundle {
 export function buildLocalShopRestoreBundle(
   backup: ShopBackupPayload,
   actor?: AuditActor,
+  migrationApproval?: PieceMigrationApproval,
 ): LocalShopRestoreBundle {
+  const migration = assertOrResolvePieceMigration(backup, migrationApproval);
   const prevState = peekLocalState();
   const ts = nowTs();
   const validIdRe = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -3553,16 +3565,28 @@ export function buildLocalShopRestoreBundle(
     if (!name) continue;
     seenItemIds.add(id);
     const unit = FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم';
+    const origId = typeof rawItem.id === 'string' && rawItem.id.trim() ? rawItem.id.trim() : '';
     const rawStockNum = Math.max(0, Number(rawItem.stockQty) || 0);
     const rawOpeningNum = Math.max(
       0,
       rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : rawStockNum,
     );
     const rawMinNum = Math.max(0, Number(rawItem.minStock) || 0);
-    assertUnitQty(rawStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
-    assertUnitQty(rawOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
-    assertUnitQty(rawMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
-    const stockQty = roundQty(rawStockNum);
+    const stockKey = origId ? makeItemMigrationKey(origId, 'stockQty') : '';
+    const openingKey = origId ? makeItemMigrationKey(origId, 'openingStock') : '';
+    const minKey = origId ? makeItemMigrationKey(origId, 'minStock') : '';
+    const resolvedStockNum =
+      stockKey && stockKey in migration.valuesByKey ? migration.valuesByKey[stockKey] : rawStockNum;
+    const resolvedOpeningNum =
+      openingKey && openingKey in migration.valuesByKey ? migration.valuesByKey[openingKey] : rawOpeningNum;
+    const resolvedMinNum =
+      minKey && minKey in migration.valuesByKey ? migration.valuesByKey[minKey] : rawMinNum;
+    assertUnitQty(resolvedStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    assertUnitQty(resolvedOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    assertUnitQty(resolvedMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+    const stockQty = roundQty(resolvedStockNum);
+    const openingStockVal = roundQty(resolvedOpeningNum);
+    const minStockVal = roundQty(resolvedMinNum);
     const barcode = rawItem.barcode !== undefined ? clampStr(String(rawItem.barcode), SCHEMA_LIMITS.BARCODE_MAX) : undefined;
     nextItems.push({
       id,
@@ -3572,9 +3596,9 @@ export function buildLocalShopRestoreBundle(
       unit,
       buyPrice: roundMoney(Math.max(0, Number(rawItem.buyPrice) || 0)),
       sellPrice: roundMoney(Math.max(0, Number(rawItem.sellPrice) || 0)),
-      openingStock: roundQty(rawOpeningNum),
+      openingStock: openingStockVal,
       stockQty,
-      minStock: roundQty(rawMinNum),
+      minStock: minStockVal,
       imageUrl: clampStr(String(rawItem.imageUrl || ''), SCHEMA_LIMITS.ITEM_IMAGE_URL_MAX),
       ...(barcode !== undefined ? { barcode } : {}),
       active: rawItem.active !== false,
@@ -4012,16 +4036,22 @@ export function buildLocalShopRestoreBundle(
           .map((e) => {
             const linkedItem = nextItems.find((it) => it.id === e.itemId);
             const resolvedUnit = linkedItem?.unit || e.unit;
-            const rawStock = Number(e.stockQty) || 0;
+            const rawStock = Math.max(0, Number(e.stockQty) || 0);
             const rawMin = Math.max(0, Number(e.minStock) || 0);
+            const brStockKey = makeBranchMigrationKey(e.branchId, e.itemId, 'stockQty');
+            const brMinKey = makeBranchMigrationKey(e.branchId, e.itemId, 'minStock');
+            const resolvedStock =
+              brStockKey in migration.valuesByKey ? migration.valuesByKey[brStockKey] : rawStock;
+            const resolvedMin =
+              brMinKey in migration.valuesByKey ? migration.valuesByKey[brMinKey] : rawMin;
             assertUnitQty(
-              rawStock,
+              resolvedStock,
               resolvedUnit,
               `رصيد الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
               { allowZero: true },
             );
             assertUnitQty(
-              rawMin,
+              resolvedMin,
               resolvedUnit,
               `حد النقص في الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
               { allowZero: true },
@@ -4033,8 +4063,8 @@ export function buildLocalShopRestoreBundle(
               itemId: e.itemId,
               itemName: clampStr(String(e.itemName || ''), 120),
               unit: e.unit,
-              stockQty: roundQty(rawStock),
-              minStock: Math.max(0, roundQty(rawMin)),
+              stockQty: roundQty(resolvedStock),
+              minStock: Math.max(0, roundQty(resolvedMin)),
             };
           })
       : [],
@@ -4049,6 +4079,36 @@ export function buildLocalShopRestoreBundle(
   };
 
   const auditLogsRestored = nextAuditLogs.length;
+
+  const migrationBundle = buildMigrationAdjustmentRecords({
+    preview: migration.preview,
+    valuesByKey: migration.valuesByKey,
+    backupExportedAt: backup.exportedAt,
+    userNote: migrationApproval?.note,
+  });
+  if (migrationBundle) {
+    for (const rec of migrationBundle.records) {
+      nextState.stocktakes.push({
+        id: generateId('st'),
+        ownerId: LOCAL_OFFLINE_UID,
+        stocktakeDate: rec.stocktakeDate,
+        type: rec.type,
+        items: rec.items,
+        totalDiffValue: rec.totalDiffValue,
+        notes: rec.notes,
+        ...(rec.branchId ? { branchId: rec.branchId } : {}),
+        createdAt: ts,
+      });
+    }
+    pushLocalAuditLog(nextState, ts, {
+      actor,
+      action: 'تسوية مخزون',
+      entityType: 'جرد ومخزون',
+      entityId: LOCAL_OFFLINE_UID,
+      entityLabel: nextShop.shopName,
+      details: migrationBundle.auditDetails,
+    });
+  }
 
   pushLocalAuditLog(nextState, ts, {
     actor,
@@ -4105,6 +4165,7 @@ export function buildLocalShopRestoreBundle(
     counters,
     shouldWriteCounters,
     branchesToSave,
+    ...(migrationBundle ? { migrationWarning: migrationBundle.summaryWarning } : {}),
     counts: {
       itemsRestored: nextItems.length,
       partiesRestored: nextParties.length,
@@ -4115,6 +4176,12 @@ export function buildLocalShopRestoreBundle(
       staffRestored,
       auditLogsRestored,
       closingsRestored: nextClosings.length,
+      ...(migrationBundle
+        ? {
+            migrationStocktakesCreated: migrationBundle.records.length,
+            migrationAdjustedCount: migrationBundle.adjustedCount,
+          }
+        : {}),
     },
   };
 }

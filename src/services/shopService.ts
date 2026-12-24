@@ -228,6 +228,13 @@ import {
   findDuplicateBarcodeItem,
 } from '../lib/barcodeUtils';
 import { assertUnitQty } from '../lib/qtyRules';
+import {
+  assertOrResolvePieceMigration,
+  buildMigrationAdjustmentRecords,
+  makeBranchMigrationKey,
+  makeItemMigrationKey,
+  type PieceMigrationApproval,
+} from '../lib/backupMigration';
 
 export { computePeriodClosingPreview, buildRestaurantBackupSlice };
 
@@ -240,7 +247,7 @@ function isValidationError(error: unknown): boolean {
   return (
     error instanceof Error &&
     !error.message.includes('permission') &&
-    /أكبر من|لا يمكن|يوجد بالفعل|مستخدم بالفعل|مسجل بالفعل|أرقاماً صحيحة|أرقام صحيحة|كمية كسرية|منزلتين|ثلاث منازل|الحد الأقصى|في المستقبل|غير صالح|مكرر في الجرد/.test(
+    /أكبر من|لا يمكن|يوجد بالفعل|مستخدم بالفعل|مسجل بالفعل|أرقاماً صحيحة|أرقام صحيحة|عدداً صحيحاً|معاينة الترحيل|كمية كسرية|منزلتين|ثلاث منازل|الحد الأقصى|في المستقبل|غير صالح|مكرر في الجرد/.test(
       error.message,
     )
   );
@@ -4953,6 +4960,8 @@ export interface RestoreBackupResult extends RestaurantRestoreCounts {
   restoreWarnings?: string[];
   /** Cloud restore ops that failed (deletes/writes); >0 means partial, never full success. */
   failedRestoreOps?: number;
+  migrationStocktakesCreated?: number;
+  migrationAdjustedCount?: number;
 }
 
 export function createBackupSnapshot(data: {
@@ -5284,6 +5293,7 @@ export async function restoreShopBackup(
     closings?: ClosingRecord[];
   },
   actor?: AuditActor,
+  migrationApproval?: PieceMigrationApproval,
 ): Promise<RestoreBackupResult> {
   assertNotReadOnly();
   if (isLocalOfflineUid(uid)) {
@@ -5299,7 +5309,7 @@ export async function restoreShopBackup(
       else localStorage.setItem(key, prevValue);
     };
 
-    const shopBundle = buildLocalShopRestoreBundle(backup, actor);
+    const shopBundle = buildLocalShopRestoreBundle(backup, actor, migrationApproval);
     const restBundle = buildLocalRestaurantRestoreState(backup.restaurant);
 
     const rawDb = serializeLocalDbState(shopBundle.state);
@@ -5398,9 +5408,14 @@ export async function restoreShopBackup(
         `تنبيه: في الملف ${backup.treasury.length} حركة خزينة واستُعيد ${shopBundle.counts.treasuryRestored} فقط؛ الباقي بمبلغ صفر أو تالف.`,
       );
     }
+    if (shopBundle.migrationWarning) {
+      restoreWarnings.push(shopBundle.migrationWarning);
+    }
     return { ...shopBundle.counts, ...restBundle.counts, restoreWarnings };
   }
 
+  // Validate legacy piece migration BEFORE wiping any Firestore collections.
+  const migration = assertOrResolvePieceMigration(backup, migrationApproval);
   const path = `shops/${uid}`;
   const restoreWarnings: string[] = [];
   // Restore must await the real commit: the 2.5s race in
@@ -5591,18 +5606,30 @@ export async function restoreShopBackup(
       if (seenItemIds.has(id)) id = generateId('fish');
       seenItemIds.add(id);
       const unit = FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم';
+      const origId = typeof rawItem.id === 'string' && rawItem.id.trim() ? rawItem.id.trim() : '';
       const rawStockNum = Math.max(0, Number(rawItem.stockQty) || 0);
       const rawOpeningNum = Math.max(
         0,
         rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : rawStockNum,
       );
       const rawMinNum = Math.max(0, Number(rawItem.minStock) || 0);
-      assertUnitQty(rawStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
-      assertUnitQty(rawOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
-      assertUnitQty(rawMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      const stockKey = origId ? makeItemMigrationKey(origId, 'stockQty') : '';
+      const openingKey = origId ? makeItemMigrationKey(origId, 'openingStock') : '';
+      const minKey = origId ? makeItemMigrationKey(origId, 'minStock') : '';
+      const resolvedStockNum =
+        stockKey && stockKey in migration.valuesByKey ? migration.valuesByKey[stockKey] : rawStockNum;
+      const resolvedOpeningNum =
+        openingKey && openingKey in migration.valuesByKey ? migration.valuesByKey[openingKey] : rawOpeningNum;
+      const resolvedMinNum =
+        minKey && minKey in migration.valuesByKey ? migration.valuesByKey[minKey] : rawMinNum;
+      assertUnitQty(resolvedStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(resolvedOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(resolvedMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
       restoredItemUnitById.set(id, unit);
       restoredItemNameById.set(id, name);
-      const stockQty = roundQty(rawStockNum);
+      const stockQty = roundQty(resolvedStockNum);
+      const openingStockVal = roundQty(resolvedOpeningNum);
+      const minStockVal = roundQty(resolvedMinNum);
       const itemRef = doc(db, 'shops', uid, 'items', id);
       const barcode = rawItem.barcode !== undefined ? clampStr(String(rawItem.barcode), SCHEMA_LIMITS.BARCODE_MAX) : undefined;
       ops.push((batch) => {
@@ -5613,9 +5640,9 @@ export async function restoreShopBackup(
           unit,
           buyPrice: roundMoney(Math.max(0, Number(rawItem.buyPrice) || 0)),
           sellPrice: roundMoney(Math.max(0, Number(rawItem.sellPrice) || 0)),
-          openingStock: roundQty(rawOpeningNum),
+          openingStock: openingStockVal,
           stockQty,
-          minStock: roundQty(rawMinNum),
+          minStock: minStockVal,
           imageUrl: clampStr(String(rawItem.imageUrl || ''), SCHEMA_LIMITS.ITEM_IMAGE_URL_MAX),
           ...(barcode !== undefined ? { barcode } : {}),
           active: rawItem.active !== false,
@@ -6192,15 +6219,21 @@ export async function restoreShopBackup(
       const resolvedUnit = restoredItemUnitById.get(e.itemId) || validUnitOrDefault(e.unit);
       const rawStock = Math.max(0, Number(e.stockQty) || 0);
       const rawMin = Math.max(0, Number(e.minStock) || 0);
+      const brStockKey = makeBranchMigrationKey(e.branchId, e.itemId, 'stockQty');
+      const brMinKey = makeBranchMigrationKey(e.branchId, e.itemId, 'minStock');
+      const resolvedStock =
+        brStockKey in migration.valuesByKey ? migration.valuesByKey[brStockKey] : rawStock;
+      const resolvedMin =
+        brMinKey in migration.valuesByKey ? migration.valuesByKey[brMinKey] : rawMin;
       const labelName = clampStr(String(e.itemName || restoredItemNameById.get(e.itemId) || e.itemId), 100) || e.itemId;
-      assertUnitQty(rawStock, resolvedUnit, `رصيد الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
-      assertUnitQty(rawMin, resolvedUnit, `حد النقص في الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(resolvedStock, resolvedUnit, `رصيد الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(resolvedMin, resolvedUnit, `حد النقص في الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
       ops.push((batch) => {
         batch.set(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(e.branchId, e.itemId)), {
           ownerId: uid, branchId: e.branchId, itemId: e.itemId,
           itemName: labelName,
-          unit: validUnitOrDefault(e.unit), stockQty: Math.max(0, roundQty(rawStock)),
-          minStock: Math.max(0, roundQty(rawMin)), updatedAt: serverTimestamp(),
+          unit: validUnitOrDefault(e.unit), stockQty: Math.max(0, roundQty(resolvedStock)),
+          minStock: Math.max(0, roundQty(resolvedMin)), updatedAt: serverTimestamp(),
         });
       });
     }
@@ -6322,8 +6355,58 @@ export async function restoreShopBackup(
       );
     }
 
-    // 4. Write 1 audit log entry recording the restore
+    // 4. Record approved legacy piece-quantity migration stocktakes (separate batch
+    // so core `ops` index slicing above stays untouched) + audit log entry.
+    const migrationBundle = buildMigrationAdjustmentRecords({
+      preview: migration.preview,
+      valuesByKey: migration.valuesByKey,
+      backupExportedAt: backup.exportedAt,
+      userNote: migrationApproval?.note,
+    });
+    let migrationStocktakesCreated = 0;
+    let failedMigrationOps = 0;
+    if (migrationBundle) {
+      if (migrationBundle.records.length > 0) {
+        const migrationOps = migrationBundle.records.map((rec) => {
+          const stId = generateId('st');
+          return (batch: ReturnType<typeof writeBatch>) => {
+            batch.set(doc(db, 'shops', uid, 'stocktakes', stId), {
+              ownerId: uid,
+              stocktakeDate: rec.stocktakeDate,
+              type: rec.type,
+              items: rec.items,
+              totalDiffValue: rec.totalDiffValue,
+              notes: rec.notes,
+              ...(rec.branchId ? { branchId: rec.branchId } : {}),
+              createdAt: serverTimestamp(),
+            });
+          };
+        });
+        const failedMig = await commitChunked(migrationOps);
+        failedMigrationOps = failedMig.length;
+        migrationStocktakesCreated = migrationBundle.records.length - failedMig.length;
+        stocktakesRestored += migrationStocktakesCreated;
+        if (failedMig.length > 0) {
+          restoreWarnings.push(
+            `تنبيه: تعذّر حفظ ${failedMig.length} تسوية جرد للترحيل؛ راجع سجل التدقيق وتحقق من قواعد Firestore.`,
+          );
+        }
+      }
+      restoreWarnings.push(migrationBundle.summaryWarning);
+    }
+
+    // 5. Write audit log entry recording the restore (and migration if any)
     const auditBatch = writeBatch(db);
+    if (migrationBundle) {
+      addAuditLogToBatch(auditBatch, uid, {
+        actor,
+        action: 'تسوية مخزون',
+        entityType: 'جرد ومخزون',
+        entityId: uid,
+        entityLabel: String(shopPatch.shopName || 'المخزون'),
+        details: migrationBundle.auditDetails,
+      });
+    }
     addAuditLogToBatch(auditBatch, uid, {
       actor,
       action: 'استعادة نسخة احتياطية',
@@ -6331,7 +6414,7 @@ export async function restoreShopBackup(
       entityId: uid,
       entityLabel: String(shopPatch.shopName || 'النظام'),
       details: clampStr(
-        `${failedRestoreOps > 0 ? `استعادة جزئية (فشل ${failedRestoreOps} عملية)` : 'استعادة كاملة (استبدال)'} من نسخة ${backup.exportedAt || ''} · أصناف: ${itemsRestored} · مبيعات: ${salesRestored} · مشتريات: ${purchasesRestored} · خزينة: ${treasuryRestored} · طاولات: ${restCounts.tablesRestored}`,
+        `${failedRestoreOps + failedMigrationOps > 0 ? `استعادة جزئية (فشل ${failedRestoreOps + failedMigrationOps} عملية)` : 'استعادة كاملة (استبدال)'} من نسخة ${backup.exportedAt || ''} · أصناف: ${itemsRestored} · مبيعات: ${salesRestored} · مشتريات: ${purchasesRestored} · خزينة: ${treasuryRestored} · طاولات: ${restCounts.tablesRestored}`,
         SCHEMA_LIMITS.AUDIT_DETAILS_MAX,
       ),
     });
@@ -6349,12 +6432,18 @@ export async function restoreShopBackup(
       closingsRestored,
       ...restCounts,
       restoreWarnings,
-      failedRestoreOps,
+      failedRestoreOps: failedRestoreOps + failedMigrationOps,
+      ...(migrationBundle
+        ? {
+            migrationStocktakesCreated,
+            migrationAdjustedCount: migrationBundle.adjustedCount,
+          }
+        : {}),
     };
   } catch (error) {
     if (
       error instanceof Error &&
-      /دليل الفروع/.test(error.message)
+      /دليل الفروع|معاينة الترحيل|عدداً صحيحاً/.test(error.message)
     ) {
       throw error;
     }

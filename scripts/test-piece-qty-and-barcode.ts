@@ -497,9 +497,9 @@ const badItemBackup = parseShopBackup(
   }),
 );
 throwsMatching(
-  'buildLocalShopRestoreBundle blocks fractional قطعة item stock',
+  'buildLocalShopRestoreBundle blocks unapproved fractional قطعة item stock',
   () => buildLocalShopRestoreBundle(badItemBackup, actor),
-  /أرقاماً صحيحة/,
+  /معاينة الترحيل/,
 );
 
 const badBranchBackup = parseShopBackup(
@@ -532,9 +532,9 @@ const badBranchBackup = parseShopBackup(
   }),
 );
 throwsMatching(
-  'buildLocalShopRestoreBundle blocks fractional قطعة branchStock',
+  'buildLocalShopRestoreBundle blocks unapproved fractional قطعة branchStock',
   () => buildLocalShopRestoreBundle(badBranchBackup, actor),
-  /أرقاماً صحيحة/,
+  /معاينة الترحيل/,
 );
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);
