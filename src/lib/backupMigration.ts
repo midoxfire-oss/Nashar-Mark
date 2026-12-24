@@ -1,4 +1,4 @@
-import { isConcreteBranchId } from './branches';
+import { isConcreteBranchId, MAIN_BRANCH_ID, makeBranchStockDocId } from './branches';
 import { formatQty, roundMoney, roundQty, todayDateStr } from './format';
 import { isWholeNumber, isWholeNumberUnit } from './qtyRules';
 import {
@@ -26,6 +26,21 @@ export interface PieceMigrationAdjustment {
   originalValue: number;
   unitCost: number;
   suggestedValue: number;
+  /** True when this main-branch entry is authoritative and the item doc mirrors it. */
+  mirrorsItemDoc?: boolean;
+}
+
+export interface PieceConsistencyIssue {
+  key: string;
+  itemId: string;
+  itemName: string;
+  branchId: string;
+  branchName: string;
+  field: 'stockQty' | 'minStock';
+  itemMirrorValue: number;
+  branchValue: number;
+  reason: 'mirror_mismatch' | 'duplicate_branch_entry';
+  message: string;
 }
 
 export interface HistoricalInvoicePieceLine {
@@ -38,6 +53,9 @@ export interface HistoricalInvoicePieceLine {
 
 export interface PieceMigrationPreview {
   adjustments: PieceMigrationAdjustment[];
+  consistencyIssues: PieceConsistencyIssue[];
+  /** Item IDs whose item-level stockQty/minStock MUST be derived from branchStock[main]. */
+  mainBranchAuthoritativeItemIds: string[];
   affectedItemCount: number;
   stockAdjustCount: number;
   metadataAdjustCount: number;
@@ -47,6 +65,8 @@ export interface PieceMigrationPreview {
 export interface PieceMigrationApproval {
   approved: true;
   valuesByKey: Record<string, number>;
+  /** Must be true when consistencyIssues is non-empty. */
+  acknowledgeInconsistencies?: boolean;
   note?: string;
 }
 
@@ -71,6 +91,7 @@ export interface BuiltMigrationBundle {
 const MAX_STOCKTAKE_LINES_PER_DOC = 200;
 const MAX_DIFF_VALUE_ABS = 10_000_000;
 const MAX_STOCKTAKE_NOTES_LEN = 300;
+const QTY_EPS = 0.0001;
 
 export function makeItemMigrationKey(itemId: string, field: PieceFieldKey): string {
   return `item:${itemId}:${field}`;
@@ -108,22 +129,56 @@ function parseNonNegNumber(raw: unknown): number {
 }
 
 /**
+ * Resolves the authoritative stockQty / minStock value for an item document during
+ * restore, deriving it from the main branch entry whenever one exists.
+ */
+export function resolveRestoredItemFieldFromMain(
+  itemId: string,
+  field: 'stockQty' | 'minStock',
+  fallbackItemRaw: number,
+  resolvedMainBranchValues: ReadonlyMap<string, { stockQty: number; minStock: number }>,
+  valuesByKey: Record<string, number>,
+): number {
+  const mainResolved = itemId ? resolvedMainBranchValues.get(itemId) : undefined;
+  if (mainResolved) {
+    return mainResolved[field];
+  }
+  const itemKey = itemId ? makeItemMigrationKey(itemId, field) : '';
+  if (itemKey && itemKey in valuesByKey) {
+    return valuesByKey[itemKey];
+  }
+  return fallbackItemRaw;
+}
+
+/**
  * Scans a parsed backup payload for legacy fractional quantities on 'قطعة' items
- * (items, branchStock, and read-only historical invoice lines).
+ * and checks mirror consistency between item.stockQty/minStock and branchStock[main].
+ *
+ * Authoritative model (matches localOfflineStore.setLocalBranchStockQty):
+ *  - When branchStock[main, itemId] exists, it IS the main branch's real stock;
+ *    item.stockQty is strictly a derived mirror and MUST NOT be adjusted twice.
+ *  - When branchStock[main, itemId] does not exist, item.stockQty is the main stock.
+ *  - Secondary branches (branchId !== 'main') are independent stock locations.
+ *
  * Never mutates the input backup object.
  */
 export function inspectLegacyPieceFractions(backup: ShopBackupPayload): PieceMigrationPreview {
   const adjustments: PieceMigrationAdjustment[] = [];
+  const consistencyIssues: PieceConsistencyIssue[] = [];
   const affectedItems = new Set<string>();
   const branchNames = new Map<string, string>();
   const itemUnitById = new Map<string, FishUnit>();
   const itemNameById = new Map<string, string>();
   const itemCostById = new Map<string, number>();
+  const itemRawById = new Map<string, { stockQty: number; openingStock: number; minStock: number }>();
 
   for (const b of backup.branches || []) {
     if (b && isConcreteBranchId(b.id)) {
       branchNames.set(b.id, clampStr(String(b.name || b.id), 80));
     }
+  }
+  if (!branchNames.has(MAIN_BRANCH_ID)) {
+    branchNames.set(MAIN_BRANCH_ID, 'الفرع الرئيسي');
   }
 
   for (const rawItem of backup.items || []) {
@@ -133,91 +188,229 @@ export function inspectLegacyPieceFractions(backup: ShopBackupPayload): PieceMig
     if (!name) continue;
     const unit = safeBackupUnit(rawItem.unit);
     const unitCost = roundMoney(parseNonNegNumber(rawItem.buyPrice));
-    if (id) {
-      itemUnitById.set(id, unit);
-      itemNameById.set(id, name);
-      itemCostById.set(id, unitCost);
-    }
-
-    if (!isWholeNumberUnit(unit) || !id) continue;
-
     const rawStockNum = parseNonNegNumber(rawItem.stockQty);
     const rawOpeningNum =
       rawItem.openingStock !== undefined ? parseNonNegNumber(rawItem.openingStock) : rawStockNum;
     const rawMinNum = parseNonNegNumber(rawItem.minStock);
-
-    const checks: Array<[PieceFieldKey, string, number]> = [
-      ['stockQty', 'الرصيد الحالي', rawStockNum],
-      ['openingStock', 'رصيد أول المدة', rawOpeningNum],
-      ['minStock', 'حد النقص', rawMinNum],
-    ];
-
-    for (const [field, fieldLabel, originalValue] of checks) {
-      if (!isWholeNumber(originalValue)) {
-        affectedItems.add(id);
-        adjustments.push({
-          key: makeItemMigrationKey(id, field),
-          scope: 'item',
-          itemId: id,
-          itemName: name,
-          field,
-          fieldLabel,
-          originalValue: roundQty(originalValue),
-          unitCost,
-          suggestedValue: suggestRoundedWholeQty(originalValue, 'nearest'),
-        });
-      }
+    if (id) {
+      itemUnitById.set(id, unit);
+      itemNameById.set(id, name);
+      itemCostById.set(id, unitCost);
+      itemRawById.set(id, {
+        stockQty: rawStockNum,
+        openingStock: rawOpeningNum,
+        minStock: rawMinNum,
+      });
     }
   }
+
+  // Deduplicate branchStock entries by canonical (branchId, itemId) and detect duplicates.
+  type NormalizedBranchEntry = {
+    branchId: string;
+    itemId: string;
+    itemName: string;
+    unit: FishUnit;
+    stockQty: number;
+    minStock: number;
+  };
+  const branchEntriesByDocId = new Map<string, NormalizedBranchEntry>();
+  const mainEntryByItemId = new Map<string, NormalizedBranchEntry>();
 
   for (const e of backup.branchStock || []) {
     if (!e || !isConcreteBranchId(e.branchId) || typeof e.itemId !== 'string' || !e.itemId) {
       continue;
     }
     const unit = itemUnitById.get(e.itemId) || safeBackupUnit(e.unit);
-    if (!isWholeNumberUnit(unit)) continue;
-
     const itemName =
       clampStr(String(e.itemName || itemNameById.get(e.itemId) || e.itemId), 120) || e.itemId;
     const branchName = branchNames.get(e.branchId) || e.branchId;
-    const unitCost = itemCostById.get(e.itemId) ?? 0;
     const rawStock = parseNonNegNumber(e.stockQty);
     const rawMin = parseNonNegNumber(e.minStock);
+    const docId = makeBranchStockDocId(e.branchId, e.itemId);
 
-    if (!isWholeNumber(rawStock)) {
+    const prev = branchEntriesByDocId.get(docId);
+    if (prev && isWholeNumberUnit(unit)) {
+      if (Math.abs(roundQty(prev.stockQty) - roundQty(rawStock)) > QTY_EPS) {
+        consistencyIssues.push({
+          key: `dup:${docId}:stockQty`,
+          itemId: e.itemId,
+          itemName,
+          branchId: e.branchId,
+          branchName,
+          field: 'stockQty',
+          itemMirrorValue: roundQty(prev.stockQty),
+          branchValue: roundQty(rawStock),
+          reason: 'duplicate_branch_entry',
+          message: `يوجد سجلان مكرران متعارضان للصنف «${itemName}» في ${branchName} (${formatQty(prev.stockQty)} مقابل ${formatQty(rawStock)}).`,
+        });
+      }
+      if (Math.abs(roundQty(prev.minStock) - roundQty(rawMin)) > QTY_EPS) {
+        consistencyIssues.push({
+          key: `dup:${docId}:minStock`,
+          itemId: e.itemId,
+          itemName,
+          branchId: e.branchId,
+          branchName,
+          field: 'minStock',
+          itemMirrorValue: roundQty(prev.minStock),
+          branchValue: roundQty(rawMin),
+          reason: 'duplicate_branch_entry',
+          message: `يوجد حد نقص مكرر متعارض للصنف «${itemName}» في ${branchName} (${formatQty(prev.minStock)} مقابل ${formatQty(rawMin)}).`,
+        });
+      }
+    }
+
+    const entry: NormalizedBranchEntry = {
+      branchId: e.branchId,
+      itemId: e.itemId,
+      itemName,
+      unit,
+      stockQty: rawStock,
+      minStock: rawMin,
+    };
+    branchEntriesByDocId.set(docId, entry);
+    if (e.branchId === MAIN_BRANCH_ID) {
+      mainEntryByItemId.set(e.itemId, entry);
+    }
+  }
+
+  const mainBranchAuthoritativeItemIds: string[] = [];
+
+  // 1. Inspect items (only emit item-level stockQty/minStock when NO main branchStock exists).
+  for (const [id, raw] of itemRawById.entries()) {
+    const unit = itemUnitById.get(id);
+    if (!isWholeNumberUnit(unit)) continue;
+    const name = itemNameById.get(id) || id;
+    const unitCost = itemCostById.get(id) ?? 0;
+    const mainEntry = mainEntryByItemId.get(id);
+
+    // openingStock is item metadata only (never creates a stocktake line).
+    if (!isWholeNumber(raw.openingStock)) {
+      affectedItems.add(id);
+      adjustments.push({
+        key: makeItemMigrationKey(id, 'openingStock'),
+        scope: 'item',
+        itemId: id,
+        itemName: name,
+        field: 'openingStock',
+        fieldLabel: 'رصيد أول المدة',
+        originalValue: roundQty(raw.openingStock),
+        unitCost,
+        suggestedValue: suggestRoundedWholeQty(raw.openingStock, 'nearest'),
+      });
+    }
+
+    if (mainEntry) {
+      mainBranchAuthoritativeItemIds.push(id);
+      const branchName = branchNames.get(MAIN_BRANCH_ID) || 'الفرع الرئيسي';
+      // Check consistency between item mirror and authoritative main branch stock.
+      if (Math.abs(roundQty(raw.stockQty) - roundQty(mainEntry.stockQty)) > QTY_EPS) {
+        consistencyIssues.push({
+          key: `mismatch:${id}:stockQty`,
+          itemId: id,
+          itemName: name,
+          branchId: MAIN_BRANCH_ID,
+          branchName,
+          field: 'stockQty',
+          itemMirrorValue: roundQty(raw.stockQty),
+          branchValue: roundQty(mainEntry.stockQty),
+          reason: 'mirror_mismatch',
+          message: `تعارض في رصيد «${name}»: مرآة الصنف (${formatQty(raw.stockQty)}) لا تطابق رصيد ${branchName} (${formatQty(mainEntry.stockQty)}). سيتم اعتماد رصيد ${branchName} واشتقاق المرآة منه.`,
+        });
+      }
+      if (Math.abs(roundQty(raw.minStock) - roundQty(mainEntry.minStock)) > QTY_EPS) {
+        consistencyIssues.push({
+          key: `mismatch:${id}:minStock`,
+          itemId: id,
+          itemName: name,
+          branchId: MAIN_BRANCH_ID,
+          branchName,
+          field: 'minStock',
+          itemMirrorValue: roundQty(raw.minStock),
+          branchValue: roundQty(mainEntry.minStock),
+          reason: 'mirror_mismatch',
+          message: `تعارض في حد النقص لـ«${name}»: قيمة الصنف (${formatQty(raw.minStock)}) لا تطابق ${branchName} (${formatQty(mainEntry.minStock)}). سيتم اشتقاقها من ${branchName}.`,
+        });
+      }
+      // Do NOT emit duplicate item-level stockQty/minStock adjustments — handled once in step 2.
+      continue;
+    }
+
+    // No main branchStock exists: item doc IS the authoritative main-branch stock.
+    if (!isWholeNumber(raw.stockQty)) {
+      affectedItems.add(id);
+      adjustments.push({
+        key: makeItemMigrationKey(id, 'stockQty'),
+        scope: 'item',
+        itemId: id,
+        itemName: name,
+        field: 'stockQty',
+        fieldLabel: 'الرصيد الحالي',
+        originalValue: roundQty(raw.stockQty),
+        unitCost,
+        suggestedValue: suggestRoundedWholeQty(raw.stockQty, 'nearest'),
+      });
+    }
+    if (!isWholeNumber(raw.minStock)) {
+      affectedItems.add(id);
+      adjustments.push({
+        key: makeItemMigrationKey(id, 'minStock'),
+        scope: 'item',
+        itemId: id,
+        itemName: name,
+        field: 'minStock',
+        fieldLabel: 'حد النقص',
+        originalValue: roundQty(raw.minStock),
+        unitCost,
+        suggestedValue: suggestRoundedWholeQty(raw.minStock, 'nearest'),
+      });
+    }
+  }
+
+  // 2. Inspect deduplicated branchStock entries (authoritative source for each branch).
+  for (const e of branchEntriesByDocId.values()) {
+    if (!isWholeNumberUnit(e.unit)) continue;
+    const branchName = branchNames.get(e.branchId) || e.branchId;
+    const unitCost = itemCostById.get(e.itemId) ?? 0;
+    const isMainMirror = e.branchId === MAIN_BRANCH_ID && itemRawById.has(e.itemId);
+
+    if (!isWholeNumber(e.stockQty)) {
       affectedItems.add(e.itemId);
       adjustments.push({
         key: makeBranchMigrationKey(e.branchId, e.itemId, 'stockQty'),
         scope: 'branchStock',
         itemId: e.itemId,
-        itemName,
+        itemName: e.itemName,
         branchId: e.branchId,
         branchName,
         field: 'stockQty',
-        fieldLabel: 'رصيد الفرع',
-        originalValue: roundQty(rawStock),
+        fieldLabel: isMainMirror ? 'رصيد الفرع الرئيسي (ومرآة الصنف)' : 'رصيد الفرع',
+        originalValue: roundQty(e.stockQty),
         unitCost,
-        suggestedValue: suggestRoundedWholeQty(rawStock, 'nearest'),
+        suggestedValue: suggestRoundedWholeQty(e.stockQty, 'nearest'),
+        ...(isMainMirror ? { mirrorsItemDoc: true } : {}),
       });
     }
-    if (!isWholeNumber(rawMin)) {
+    if (!isWholeNumber(e.minStock)) {
       affectedItems.add(e.itemId);
       adjustments.push({
         key: makeBranchMigrationKey(e.branchId, e.itemId, 'minStock'),
         scope: 'branchStock',
         itemId: e.itemId,
-        itemName,
+        itemName: e.itemName,
         branchId: e.branchId,
         branchName,
         field: 'minStock',
-        fieldLabel: 'حد النقص بالفرع',
-        originalValue: roundQty(rawMin),
+        fieldLabel: isMainMirror ? 'حد النقص بالفرع الرئيسي (ومرآة الصنف)' : 'حد النقص بالفرع',
+        originalValue: roundQty(e.minStock),
         unitCost,
-        suggestedValue: suggestRoundedWholeQty(rawMin, 'nearest'),
+        suggestedValue: suggestRoundedWholeQty(e.minStock, 'nearest'),
+        ...(isMainMirror ? { mirrorsItemDoc: true } : {}),
       });
     }
   }
 
+  // 3. Scan historical invoices (read-only informational list; never mutated).
   const historicalInvoiceLines: HistoricalInvoicePieceLine[] = [];
   for (const s of backup.sales || []) {
     if (!s || !Array.isArray(s.items)) continue;
@@ -259,6 +452,8 @@ export function inspectLegacyPieceFractions(backup: ShopBackupPayload): PieceMig
 
   return {
     adjustments,
+    consistencyIssues,
+    mainBranchAuthoritativeItemIds,
     affectedItemCount: affectedItems.size,
     stockAdjustCount,
     metadataAdjustCount,
@@ -281,16 +476,55 @@ export function validatePieceMigrationApproval(
   preview: PieceMigrationPreview,
   approval?: PieceMigrationApproval,
 ): { ok: true; valuesByKey: Record<string, number> } | { ok: false; error: string } {
-  if (preview.adjustments.length === 0) {
+  const hasAdjustments = preview.adjustments.length > 0;
+  const hasConsistencyIssues = preview.consistencyIssues.length > 0;
+
+  if (!hasAdjustments && !hasConsistencyIssues) {
     return { ok: true, valuesByKey: {} };
   }
+
   if (!approval?.approved) {
-    const first = preview.adjustments[0];
+    if (hasAdjustments) {
+      const first = preview.adjustments[0];
+      return {
+        ok: false,
+        error: `تحتوي النسخة الاحتياطية القديمة على ${preview.adjustments.length} كمية كسرية لأصناف بوحدة «قطعة» (مثل «${first.itemName}» ${formatQty(first.originalValue)}). راجع معاينة الترحيل في نافذة الاستعادة واعتمد التسوية قبل الاستكمال، حتى لا تُرفض النسخة بالكامل أو يُقرَّب أي رقم بصمت.`,
+      };
+    }
+    const firstIssue = preview.consistencyIssues[0];
     return {
       ok: false,
-      error: `تحتوي النسخة الاحتياطية القديمة على ${preview.adjustments.length} كمية كسرية لأصناف بوحدة «قطعة» (مثل «${first.itemName}» ${formatQty(first.originalValue)}). راجع معاينة الترحيل في نافذة الاستعادة واعتمد التسوية قبل الاستكمال، حتى لا تُرفض النسخة بالكامل أو يُقرَّب أي رقم بصمت.`,
+      error: `تم اكتشاف ${preview.consistencyIssues.length} تعارض في اتساق أرصدة الصنف والفرع (${firstIssue.message}). راجع معاينة الترحيل واعتمد توحيد المرآة من رصيد الفرع الرئيسي قبل الاستعادة.`,
     };
   }
+
+  if (hasConsistencyIssues && !approval.acknowledgeInconsistencies) {
+    const firstIssue = preview.consistencyIssues[0];
+    return {
+      ok: false,
+      error: `لا يمكن اعتماد الترحيل قبل الإقرار بمعالجة تعارض أرصدة الصنف والفرع (${preview.consistencyIssues.length} تعارض، منها: ${firstIssue.message}).`,
+    };
+  }
+
+  // Reject contradictory values if caller explicitly passed both item mirror key and main branch key.
+  for (const itemId of preview.mainBranchAuthoritativeItemIds) {
+    for (const field of ['stockQty', 'minStock'] as const) {
+      const itemKey = makeItemMigrationKey(itemId, field);
+      const branchKey = makeBranchMigrationKey(MAIN_BRANCH_ID, itemId, field);
+      if (
+        approval.valuesByKey &&
+        itemKey in approval.valuesByKey &&
+        branchKey in approval.valuesByKey &&
+        approval.valuesByKey[itemKey] !== approval.valuesByKey[branchKey]
+      ) {
+        return {
+          ok: false,
+          error: `تعارض في القيم المعتمدة للصنف (${itemId}): مرآة الصنف (${approval.valuesByKey[itemKey]}) لا تطابق رصيد الفرع الرئيسي (${approval.valuesByKey[branchKey]}).`,
+        };
+      }
+    }
+  }
+
   const valuesByKey: Record<string, number> = {};
   for (const adj of preview.adjustments) {
     const v = approval.valuesByKey?.[adj.key];
@@ -318,8 +552,9 @@ export function assertOrResolvePieceMigration(
 }
 
 /**
- * Builds approved StocktakeRecord entries (for stockQty corrections, grouped by branch
- * and chunked to <= 200 lines to comply with Firestore rules) plus audit summary text.
+ * Builds approved StocktakeRecord entries (for authoritative stockQty corrections,
+ * grouped by branch and chunked to <= 200 lines to comply with Firestore rules)
+ * plus audit summary text. Item mirror stockQty is never double-counted.
  */
 export function buildMigrationAdjustmentRecords(params: {
   preview: PieceMigrationPreview;
@@ -329,7 +564,7 @@ export function buildMigrationAdjustmentRecords(params: {
   stocktakeDate?: string;
 }): BuiltMigrationBundle | null {
   const { preview, valuesByKey, backupExportedAt, userNote } = params;
-  if (preview.adjustments.length === 0) return null;
+  if (preview.adjustments.length === 0 && preview.consistencyIssues.length === 0) return null;
 
   const stocktakeDate =
     params.stocktakeDate && /^\d{4}-\d{2}-\d{2}$/.test(params.stocktakeDate)
@@ -351,9 +586,10 @@ export function buildMigrationAdjustmentRecords(params: {
     );
 
     if (adj.field !== 'stockQty') continue;
-    const groupKey = adj.branchId || '__main__';
+    const isMainOrUnset = !adj.branchId || adj.branchId === MAIN_BRANCH_ID;
+    const groupKey = isMainOrUnset ? MAIN_BRANCH_ID : adj.branchId!;
     const existing = stockGroups.get(groupKey) || {
-      ...(adj.branchId ? { branchId: adj.branchId, branchName: adj.branchName } : {}),
+      ...(isMainOrUnset ? {} : { branchId: adj.branchId, branchName: adj.branchName }),
       lines: [],
     };
     const unitCost = roundMoney(Math.max(0, adj.unitCost));
@@ -381,7 +617,7 @@ export function buildMigrationAdjustmentRecords(params: {
       );
       const baseNote = group.branchName
         ? `تسوية ترحيل نسخة قديمة${backupTag} — فرع ${group.branchName}: تصحيح كميات قطعة كسرية مع الحفاظ على الفواتير الأصلية${noteSuffix}`
-        : `تسوية ترحيل نسخة قديمة${backupTag}: تصحيح كميات قطعة كسرية مع الحفاظ على الفواتير الأصلية${noteSuffix}`;
+        : `تسوية ترحيل نسخة قديمة${backupTag}: تصحيح كميات قطعة كسرية (المرآة مشتقة من الفرع الرئيسي بدون تكرار) مع الحفاظ على الفواتير الأصلية${noteSuffix}`;
       records.push({
         ...(group.branchId ? { branchId: group.branchId } : {}),
         stocktakeDate,
@@ -395,15 +631,21 @@ export function buildMigrationAdjustmentRecords(params: {
 
   const stockAdjustedCount = preview.stockAdjustCount;
   const metadataAdjustedCount = preview.metadataAdjustCount;
+  const issueNote =
+    preview.consistencyIssues.length > 0
+      ? ` توحيد ${preview.consistencyIssues.length} تعارض مرآة/فرع من رصيد الفرع الرئيسي.`
+      : '';
   const auditDetails = clampStr(
-    `ترحيل كميات قطعة كسرية من نسخة قديمة${backupTag}: ${preview.adjustments.length} تعديل معتمد (${stockAdjustedCount} رصيد مخزون مسجل في ${records.length} تسوية جرد معتمدة، ${metadataAdjustedCount} حقل أول مدة/حد نقص). الفواتير الأصلية محفوظة كما هي بدون تعديل.${noteSuffix} · التفاصيل: ${summaryParts.join('، ')}`,
+    `ترحيل كميات قطعة كسرية من نسخة قديمة${backupTag}: ${preview.adjustments.length} تعديل معتمد (${stockAdjustedCount} رصيد مخزون فريد مسجل في ${records.length} تسوية جرد معتمدة، ${metadataAdjustedCount} حقل أول مدة/حد نقص).${issueNote} الفواتير الأصلية محفوظة كما هي بدون تعديل.${noteSuffix}${summaryParts.length > 0 ? ` · التفاصيل: ${summaryParts.join('، ')}` : ''}`,
     SCHEMA_LIMITS.AUDIT_DETAILS_MAX,
   );
 
   const summaryWarning =
     records.length > 0
-      ? `تم ترحيل ${preview.affectedItemCount} صنف بقطعة كسرية (${preview.adjustments.length} حقل) بموافقتك، وسُجّلت ${records.length} تسوية مخزون معتمدة توثّق القيم الأصلية والمعدّلة مع الحفاظ على الفواتير الأصلية كما هي.`
-      : `تم ترحيل ${preview.adjustments.length} حقل أول مدة/حد نقص بقطعة كسرية بموافقتك وتوثيقها في سجل التدقيق، مع الحفاظ على الفواتير الأصلية كما هي.`;
+      ? `تم ترحيل ${preview.affectedItemCount} صنف بقطعة كسرية (${preview.adjustments.length} حقل) بموافقتك، وسُجّلت ${records.length} تسوية مخزون معتمدة مرة واحدة لكل فرع (المرآة مشتقة من الفرع الرئيسي) مع الحفاظ على الفواتير الأصلية كما هي.`
+      : preview.consistencyIssues.length > 0
+        ? `تم توحيد ${preview.consistencyIssues.length} تعارض بين مرآة الصنف ورصيد الفرع الرئيسي واعتماد رصيد الفرع وتوثيقه في سجل التدقيق.`
+        : `تم ترحيل ${preview.adjustments.length} حقل أول مدة/حد نقص بقطعة كسرية بموافقتك وتوثيقها في سجل التدقيق، مع الحفاظ على الفواتير الأصلية كما هي.`;
 
   return {
     records,

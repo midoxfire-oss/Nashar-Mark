@@ -1,4 +1,4 @@
-import { formatQty } from './format';
+import { formatQty, roundQty } from './format';
 
 /**
  * Units that only accept whole integer quantities (no fractions like 0.5 or 1.25).
@@ -53,5 +53,32 @@ export function assertUnitQty(
   const err = validateUnitQty(value, unit, label, options);
   if (err) {
     throw new Error(err);
+  }
+}
+
+export interface CancelStockChangeInput {
+  itemName: string;
+  unit?: string | null;
+  prevQty: number;
+  deltaQty: number;
+}
+
+/**
+ * Blocks cancelling a historical invoice when a 'قطعة' item has a fractional
+ * stock delta or would result in a fractional stock balance.
+ * Never rounds quantities or monetary totals silently.
+ */
+export function assertCancelDoesNotCreateFractionalStock(
+  changes: readonly CancelStockChangeInput[],
+  docLabel: 'فاتورة البيع' | 'فاتورة الشراء',
+): void {
+  for (const ch of changes) {
+    if (!isWholeNumberUnit(ch.unit) || !ch.deltaQty) continue;
+    const nextQty = roundQty(ch.prevQty + ch.deltaQty);
+    if (!isWholeNumber(ch.deltaQty) || !isWholeNumber(nextQty)) {
+      throw new Error(
+        `لا يمكن إلغاء ${docLabel} تلقائياً لأن الصنف «${ch.itemName}» وحدته «قطعة» والكمية في الفاتورة (${formatQty(Math.abs(ch.deltaQty))}) كسرية — سيجعل الإلغاء رصيد المخزون كسرياً (${formatQty(nextQty)}). المبالغ المالية والبنود الأصلية لم تُعدَّل ولم يُقرَّب أي رقم؛ نفّذ تسوية مخزون مقصودة بالأرقام الصحيحة أولاً من شاشة الأصناف/الجرد.`,
+      );
+    }
   }
 }

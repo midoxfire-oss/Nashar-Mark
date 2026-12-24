@@ -142,6 +142,7 @@ export function BackupAndShareModal({
   const [migrationPreview, setMigrationPreview] = useState<PieceMigrationPreview | null>(null);
   const [migrationValueInputs, setMigrationValueInputs] = useState<Record<string, string>>({});
   const [migrationApproved, setMigrationApproved] = useState(false);
+  const [migrationIssuesAcked, setMigrationIssuesAcked] = useState(false);
   const [migrationNote, setMigrationNote] = useState('');
   const [safetyBackupDownloaded, setSafetyBackupDownloaded] = useState(false);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
@@ -286,6 +287,7 @@ export function BackupAndShareModal({
     setMigrationPreview(null);
     setMigrationValueInputs({});
     setMigrationApproved(false);
+    setMigrationIssuesAcked(false);
     setMigrationNote('');
     setSafetyBackupDownloaded(false);
     setRestoreConfirmed(false);
@@ -422,9 +424,18 @@ export function BackupAndShareModal({
       });
       return;
     }
-    const needsPieceMigration = Boolean(migrationPreview && migrationPreview.adjustments.length > 0);
+    const hasAdjustments = Boolean(migrationPreview && migrationPreview.adjustments.length > 0);
+    const hasConsistencyIssues = Boolean(migrationPreview && migrationPreview.consistencyIssues.length > 0);
+    const needsPieceMigration = hasAdjustments || hasConsistencyIssues;
     let migrationApproval: PieceMigrationApproval | undefined;
     if (needsPieceMigration && migrationPreview) {
+      if (hasConsistencyIssues && !migrationIssuesAcked) {
+        setStatusMessage({
+          type: 'error',
+          text: 'توجد تعارضات بين مرآة الصنف ورصيد الفرع الرئيسي؛ راجعها وفعّل مربع الموافقة على توحيد الأرصدة من الفرع الرئيسي قبل المتابعة.',
+        });
+        return;
+      }
       if (!migrationApproved) {
         setStatusMessage({
           type: 'error',
@@ -447,6 +458,7 @@ export function BackupAndShareModal({
       migrationApproval = {
         approved: true,
         valuesByKey,
+        ...(hasConsistencyIssues ? { acknowledgeInconsistencies: migrationIssuesAcked } : {}),
         ...(migrationNote.trim() ? { note: migrationNote.trim() } : {}),
       };
     }
@@ -820,18 +832,20 @@ export function BackupAndShareModal({
                         ستُفرغ تلك الأقسام لتطابق الملف.
                       </div>
                     )}
-                    {migrationPreview && migrationPreview.adjustments.length > 0 && (
+                    {migrationPreview &&
+                      (migrationPreview.adjustments.length > 0 ||
+                        migrationPreview.consistencyIssues.length > 0) && (
                       <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5 text-[11px] text-amber-950">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="space-y-0.5">
                             <div className="font-bold text-amber-900 flex items-center gap-1.5">
                               <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                               <span>
-                                معاينة ترحيل كميات «قطعة» كسرية ({migrationPreview.affectedItemCount} صنف · {migrationPreview.adjustments.length} حقل)
+                                معاينة ترحيل كميات «قطعة» كسرية ({migrationPreview.affectedItemCount} صنف · {migrationPreview.adjustments.length} حقل{migrationPreview.consistencyIssues.length > 0 ? ` · ${migrationPreview.consistencyIssues.length} تعارض` : ''})
                               </span>
                             </div>
                             <p className="text-amber-900 leading-relaxed">
-                              بدلاً من رفض النسخة أو التقريب الصامت، اختر الأعداد الصحيحة لكل صنف وسيُسجَّل التصحيح كـ<strong>تسوية مخزون معتمدة</strong> مع الحفاظ على الملف الأصلي وفواتير البيع والشراء كما هي بدون تعديل.
+                              بدلاً من رفض النسخة أو التقريب الصامت، اختر الأعداد الصحيحة لكل صنف وسيُسجَّل التصحيح الفعلي <strong>مرة واحدة لكل فرع</strong> كـ<strong>تسوية مخزون معتمدة</strong> (مع اشتقاق مرآة الصنف من الفرع الرئيسي دون تكرار)، والحفاظ على الملف الأصلي وفواتير البيع والشراء كما هي بدون تعديل.
                             </p>
                           </div>
                           {originalBackupRaw && (
@@ -846,99 +860,130 @@ export function BackupAndShareModal({
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-amber-900">تطبيق سريع:</span>
-                          <button
-                            type="button"
-                            onClick={() => applyBulkMigrationRounding('nearest')}
-                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
-                          >
-                            أقرب عدد صحيح
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyBulkMigrationRounding('floor')}
-                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
-                          >
-                            تقريب للأدنى
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyBulkMigrationRounding('ceil')}
-                            className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
-                          >
-                            تقريب للأعلى
-                          </button>
-                        </div>
+                        {migrationPreview.consistencyIssues.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-950 space-y-2">
+                            <div className="font-bold text-rose-900 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                              <span>
+                                فحص الاتساق: تم رصد {migrationPreview.consistencyIssues.length} تعارض بين مرآة الصنف وسجلات الفروع
+                              </span>
+                            </div>
+                            <ul className="list-disc pr-4 space-y-1 text-[10.5px] leading-relaxed text-rose-900">
+                              {migrationPreview.consistencyIssues.map((issue) => (
+                                <li key={issue.key}>{issue.message}</li>
+                              ))}
+                            </ul>
+                            <label className="flex items-start gap-2 cursor-pointer select-none font-semibold text-rose-950 pt-0.5">
+                              <input
+                                type="checkbox"
+                                checked={migrationIssuesAcked}
+                                onChange={(e) => setMigrationIssuesAcked(e.target.checked)}
+                                className="mt-0.5 rounded border-rose-400 text-rose-700 focus:ring-rose-600"
+                              />
+                              <span>
+                                أوافق على اعتماد رصيد الفرع الرئيسي كمصدر وحيد واشتقاق مرآة الصنف منه وإزالة التكرار/التعارض أثناء الاستعادة.
+                              </span>
+                            </label>
+                          </div>
+                        )}
 
-                        <div className="max-h-56 overflow-y-auto bg-white border border-amber-200 rounded-lg overflow-x-auto">
-                          <table className="w-full text-[11px]">
-                            <thead className="bg-amber-100/70 text-amber-950 sticky top-0">
-                              <tr>
-                                <th className="py-1.5 px-2 text-right font-semibold">الصنف</th>
-                                <th className="py-1.5 px-2 text-right font-semibold">الحقل</th>
-                                <th className="py-1.5 px-2 text-center font-semibold">الأصلي</th>
-                                <th className="py-1.5 px-2 text-center font-semibold">المعتمد</th>
-                                <th className="py-1.5 px-2 text-center font-semibold">الفرق</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-amber-100">
-                              {migrationPreview.adjustments.map((adj) => {
-                                const rawVal = migrationValueInputs[adj.key] ?? '';
-                                const parsedVal = parseMigrationWholeQty(rawVal);
-                                const diff = parsedVal !== null ? Number((parsedVal - adj.originalValue).toFixed(3)) : null;
-                                return (
-                                  <tr key={adj.key}>
-                                    <td className="py-1.5 px-2 font-semibold text-slate-900">
-                                      {adj.itemName}
-                                      {adj.branchName && (
-                                        <span className="mr-1 text-[10px] font-normal text-slate-500">
-                                          ({adj.branchName})
-                                        </span>
-                                      )}
-                                    </td>
-                                    <td className="py-1.5 px-2 text-slate-700 whitespace-nowrap">
-                                      {adj.fieldLabel}
-                                    </td>
-                                    <td className="py-1.5 px-2 text-center font-mono text-rose-700 font-bold tabular-nums">
-                                      {formatQty(adj.originalValue)}
-                                    </td>
-                                    <td className="py-1.5 px-2 text-center">
-                                      <input
-                                        type="text"
-                                        inputMode="numeric"
-                                        value={rawVal}
-                                        aria-invalid={parsedVal === null}
-                                        onChange={(e) => {
-                                          const next = e.target.value;
-                                          setMigrationValueInputs((prev) => ({ ...prev, [adj.key]: next }));
-                                          setMigrationApproved(false);
-                                        }}
-                                        className={`w-16 mx-auto px-1.5 py-0.5 text-center font-mono font-bold tabular-nums border rounded ${
-                                          parsedVal === null
-                                            ? 'border-red-500 bg-red-50 text-red-800'
-                                            : 'border-slate-300 bg-white text-slate-900'
-                                        }`}
-                                      />
-                                    </td>
-                                    <td
-                                      className={`py-1.5 px-2 text-center font-mono font-semibold tabular-nums whitespace-nowrap ${
-                                        diff === null
-                                          ? 'text-red-600'
-                                          : diff > 0
-                                            ? 'text-emerald-700'
-                                            : 'text-rose-700'
-                                      }`}
-                                      dir="ltr"
-                                    >
-                                      {diff === null ? 'غير صحيح' : `${diff > 0 ? '+' : ''}${formatQty(diff)}`}
-                                    </td>
+                        {migrationPreview.adjustments.length > 0 && (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-amber-900">تطبيق سريع:</span>
+                              <button
+                                type="button"
+                                onClick={() => applyBulkMigrationRounding('nearest')}
+                                className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                              >
+                                أقرب عدد صحيح
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyBulkMigrationRounding('floor')}
+                                className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                              >
+                                تقريب للأدنى
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyBulkMigrationRounding('ceil')}
+                                className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-medium cursor-pointer"
+                              >
+                                تقريب للأعلى
+                              </button>
+                            </div>
+
+                            <div className="max-h-56 overflow-y-auto bg-white border border-amber-200 rounded-lg overflow-x-auto">
+                              <table className="w-full text-[11px]">
+                                <thead className="bg-amber-100/70 text-amber-950 sticky top-0">
+                                  <tr>
+                                    <th className="py-1.5 px-2 text-right font-semibold">الصنف</th>
+                                    <th className="py-1.5 px-2 text-right font-semibold">الحقل</th>
+                                    <th className="py-1.5 px-2 text-center font-semibold">الأصلي</th>
+                                    <th className="py-1.5 px-2 text-center font-semibold">المعتمد</th>
+                                    <th className="py-1.5 px-2 text-center font-semibold">الفرق</th>
                                   </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
+                                </thead>
+                                <tbody className="divide-y divide-amber-100">
+                                  {migrationPreview.adjustments.map((adj) => {
+                                    const rawVal = migrationValueInputs[adj.key] ?? '';
+                                    const parsedVal = parseMigrationWholeQty(rawVal);
+                                    const diff = parsedVal !== null ? Number((parsedVal - adj.originalValue).toFixed(3)) : null;
+                                    return (
+                                      <tr key={adj.key}>
+                                        <td className="py-1.5 px-2 font-semibold text-slate-900">
+                                          {adj.itemName}
+                                          {adj.branchName && (
+                                            <span className="mr-1 text-[10px] font-normal text-slate-500">
+                                              ({adj.branchName})
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-slate-700 whitespace-nowrap">
+                                          {adj.fieldLabel}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-center font-mono text-rose-700 font-bold tabular-nums">
+                                          {formatQty(adj.originalValue)}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-center">
+                                          <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            value={rawVal}
+                                            aria-invalid={parsedVal === null}
+                                            onChange={(e) => {
+                                              const next = e.target.value;
+                                              setMigrationValueInputs((prev) => ({ ...prev, [adj.key]: next }));
+                                              setMigrationApproved(false);
+                                            }}
+                                            className={`w-16 mx-auto px-1.5 py-0.5 text-center font-mono font-bold tabular-nums border rounded ${
+                                              parsedVal === null
+                                                ? 'border-red-500 bg-red-50 text-red-800'
+                                                : 'border-slate-300 bg-white text-slate-900'
+                                            }`}
+                                          />
+                                        </td>
+                                        <td
+                                          className={`py-1.5 px-2 text-center font-mono font-semibold tabular-nums whitespace-nowrap ${
+                                            diff === null
+                                              ? 'text-red-600'
+                                              : diff > 0
+                                                ? 'text-emerald-700'
+                                                : 'text-rose-700'
+                                          }`}
+                                          dir="ltr"
+                                        >
+                                          {diff === null ? 'غير صحيح' : `${diff > 0 ? '+' : ''}${formatQty(diff)}`}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </>
+                        )}
 
                         {migrationPreview.historicalInvoiceLines.length > 0 && (
                           <div className="p-2 rounded bg-white border border-amber-200 text-slate-700 space-y-1">
@@ -987,6 +1032,7 @@ export function BackupAndShareModal({
                     )}
                     {migrationPreview &&
                       migrationPreview.adjustments.length === 0 &&
+                      migrationPreview.consistencyIssues.length === 0 &&
                       migrationPreview.historicalInvoiceLines.length > 0 && (
                         <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded px-2.5 py-1.5">
                           ملاحظة: أرصدة الأصناف كلها صحيحة، لكن توجد {migrationPreview.historicalInvoiceLines.length} بنود في فواتير قديمة بكميات قطعة كسرية وستُحفظ الفواتير التاريخية كما هي دون أي تعديل.
@@ -1050,8 +1096,11 @@ export function BackupAndShareModal({
                         (requireBackupManagerPin && !backupPinVerified) ||
                         Boolean(
                           migrationPreview &&
-                            migrationPreview.adjustments.length > 0 &&
+                            (migrationPreview.adjustments.length > 0 ||
+                              migrationPreview.consistencyIssues.length > 0) &&
                             (!migrationApproved ||
+                              (migrationPreview.consistencyIssues.length > 0 &&
+                                !migrationIssuesAcked) ||
                               migrationPreview.adjustments.some(
                                 (adj) => parseMigrationWholeQty(migrationValueInputs[adj.key]) === null,
                               )),

@@ -101,12 +101,16 @@ import {
   duplicateBarcodeErrorMessage,
   findDuplicateBarcodeItem,
 } from '../lib/barcodeUtils';
-import { assertUnitQty } from '../lib/qtyRules';
+import {
+  assertCancelDoesNotCreateFractionalStock,
+  assertUnitQty,
+} from '../lib/qtyRules';
 import {
   assertOrResolvePieceMigration,
   buildMigrationAdjustmentRecords,
   makeBranchMigrationKey,
   makeItemMigrationKey,
+  resolveRestoredItemFieldFromMain,
   type PieceMigrationApproval,
 } from '../lib/backupMigration';
 import {
@@ -2656,6 +2660,37 @@ export function collectLocalSalePayment(
   saveState(state);
 }
 
+/**
+ * Pre-validates local sale cancellation before any FEFO batch or stock mutation runs.
+ * Throws if restoring a historical fractional 'قطعة' line would produce fractional stock.
+ */
+export function assertLocalSaleCancelSafeForPieceUnits(sale: SaleInvoice): void {
+  const state = loadState();
+  const current = state.sales.find((s) => s.id === sale.id);
+  if (!current || current.status === 'ملغاة') return;
+  const restoreMap = new Map<string, number>();
+  for (const line of current.items) {
+    const catalog = state.items.find((i) => i.id === line.itemId);
+    if (line.skipStock || catalog?.itemKind === 'طبق بيع') continue;
+    restoreMap.set(line.itemId, roundQty((restoreMap.get(line.itemId) || 0) + line.qty));
+  }
+  const saleBranchId = current.branchId && isConcreteBranchId(current.branchId)
+    ? current.branchId
+    : MAIN_BRANCH_ID;
+  const changes = [];
+  for (const [itemId, addQty] of restoreMap.entries()) {
+    const item = state.items.find((i) => i.id === itemId);
+    if (!item || !addQty) continue;
+    changes.push({
+      itemName: item.name,
+      unit: item.unit,
+      prevQty: getLocalBranchStockQty(state, saleBranchId, item),
+      deltaQty: addQty,
+    });
+  }
+  assertCancelDoesNotCreateFractionalStock(changes, 'فاتورة البيع');
+}
+
 export function cancelLocalSaleInvoice(sale: SaleInvoice, actor?: AuditActor, options?: { shiftId?: string }): void {
   assertNotReadOnly();
   const state = loadState();
@@ -2677,6 +2712,19 @@ export function cancelLocalSaleInvoice(sale: SaleInvoice, actor?: AuditActor, op
   const saleBranchId = current.branchId && isConcreteBranchId(current.branchId)
     ? current.branchId
     : MAIN_BRANCH_ID;
+  const pieceCancelChanges = [];
+  for (const [itemId, addQty] of restoreMap.entries()) {
+    const item = state.items.find((i) => i.id === itemId);
+    if (!item || !addQty) continue;
+    pieceCancelChanges.push({
+      itemName: item.name,
+      unit: item.unit,
+      prevQty: getLocalBranchStockQty(state, saleBranchId, item),
+      deltaQty: addQty,
+    });
+  }
+  assertCancelDoesNotCreateFractionalStock(pieceCancelChanges, 'فاتورة البيع');
+
   for (const [itemId, addQty] of restoreMap.entries()) {
     const item = state.items.find((i) => i.id === itemId);
     if (!item || !addQty) continue;
@@ -3243,8 +3291,9 @@ export function cancelLocalPurchaseInvoice(
     ? current.branchId
     : MAIN_BRANCH_ID;
 
-  // Validate sufficient stock for every line before mutating any record.
+  // Validate sufficient stock and whole-number piece safety before mutating any record.
   const stockChecks = [];
+  const pieceCancelChanges = [];
   for (const [itemId, subQty] of deductMap.entries()) {
     const item = state.items.find((i) => i.id === itemId);
     if (!item || !subQty) continue;
@@ -3255,7 +3304,14 @@ export function cancelLocalPurchaseInvoice(
       requiredQty: subQty,
       availableQty: prevQty,
     });
+    pieceCancelChanges.push({
+      itemName: item.name || lineNameMap.get(itemId) || itemId,
+      unit: item.unit,
+      prevQty,
+      deltaQty: -subQty,
+    });
   }
+  assertCancelDoesNotCreateFractionalStock(pieceCancelChanges, 'فاتورة الشراء');
   const stockCheck = validatePurchaseCancelStock(stockChecks);
   if (!stockCheck.ok) {
     throw new Error(stockCheck.message);
@@ -3555,6 +3611,55 @@ export function buildLocalShopRestoreBundle(
     updatedAt: ts,
   };
 
+  // Resolve deduplicated branchStock FIRST so main-branch entries serve as the
+  // authoritative source from which item-level stockQty/minStock mirrors are derived.
+  const rawItemUnitByOrigId = new Map<string, FishUnit>();
+  const rawItemNameByOrigId = new Map<string, string>();
+  for (const rawItem of backup.items || []) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const origId = typeof rawItem.id === 'string' && rawItem.id.trim() ? rawItem.id.trim() : '';
+    const name = clampStr(String(rawItem.name || ''), SCHEMA_LIMITS.ITEM_NAME_MAX);
+    if (!name || !origId) continue;
+    rawItemUnitByOrigId.set(origId, FISH_UNITS.includes(rawItem.unit) ? rawItem.unit : 'كجم');
+    rawItemNameByOrigId.set(origId, name);
+  }
+
+  const nextBranchStockByDocId = new Map<string, BranchStockEntry>();
+  const resolvedMainBranchValues = new Map<string, { stockQty: number; minStock: number }>();
+  if (Array.isArray(backup.branchStock)) {
+    for (const e of backup.branchStock) {
+      if (!e || !isConcreteBranchId(e.branchId) || typeof e.itemId !== 'string' || !e.itemId) continue;
+      const docId = makeBranchStockDocId(e.branchId, e.itemId);
+      const resolvedUnit = rawItemUnitByOrigId.get(e.itemId) || e.unit;
+      const rawStock = Math.max(0, Number(e.stockQty) || 0);
+      const rawMin = Math.max(0, Number(e.minStock) || 0);
+      const brStockKey = makeBranchMigrationKey(e.branchId, e.itemId, 'stockQty');
+      const brMinKey = makeBranchMigrationKey(e.branchId, e.itemId, 'minStock');
+      const resolvedStock =
+        brStockKey in migration.valuesByKey ? migration.valuesByKey[brStockKey] : rawStock;
+      const resolvedMin =
+        brMinKey in migration.valuesByKey ? migration.valuesByKey[brMinKey] : rawMin;
+      const labelName = clampStr(String(e.itemName || rawItemNameByOrigId.get(e.itemId) || e.itemId), 120);
+      assertUnitQty(resolvedStock, resolvedUnit, `رصيد الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
+      assertUnitQty(resolvedMin, resolvedUnit, `حد النقص في الفرع للصنف «${labelName}» في النسخة الاحتياطية`, { allowZero: true });
+      const cleanStock = roundQty(resolvedStock);
+      const cleanMin = Math.max(0, roundQty(resolvedMin));
+      nextBranchStockByDocId.set(docId, {
+        id: docId,
+        ownerId: LOCAL_OFFLINE_UID,
+        branchId: e.branchId,
+        itemId: e.itemId,
+        itemName: clampStr(String(e.itemName || ''), 120),
+        unit: e.unit,
+        stockQty: cleanStock,
+        minStock: cleanMin,
+      });
+      if (e.branchId === MAIN_BRANCH_ID) {
+        resolvedMainBranchValues.set(e.itemId, { stockQty: cleanStock, minStock: cleanMin });
+      }
+    }
+  }
+
   const nextItems: FishItem[] = [];
   const seenItemIds = new Set<string>();
   for (const rawItem of backup.items || []) {
@@ -3572,15 +3677,23 @@ export function buildLocalShopRestoreBundle(
       rawItem.openingStock !== undefined ? Number(rawItem.openingStock) || 0 : rawStockNum,
     );
     const rawMinNum = Math.max(0, Number(rawItem.minStock) || 0);
-    const stockKey = origId ? makeItemMigrationKey(origId, 'stockQty') : '';
     const openingKey = origId ? makeItemMigrationKey(origId, 'openingStock') : '';
-    const minKey = origId ? makeItemMigrationKey(origId, 'minStock') : '';
-    const resolvedStockNum =
-      stockKey && stockKey in migration.valuesByKey ? migration.valuesByKey[stockKey] : rawStockNum;
+    const resolvedStockNum = resolveRestoredItemFieldFromMain(
+      origId,
+      'stockQty',
+      rawStockNum,
+      resolvedMainBranchValues,
+      migration.valuesByKey,
+    );
     const resolvedOpeningNum =
       openingKey && openingKey in migration.valuesByKey ? migration.valuesByKey[openingKey] : rawOpeningNum;
-    const resolvedMinNum =
-      minKey && minKey in migration.valuesByKey ? migration.valuesByKey[minKey] : rawMinNum;
+    const resolvedMinNum = resolveRestoredItemFieldFromMain(
+      origId,
+      'minStock',
+      rawMinNum,
+      resolvedMainBranchValues,
+      migration.valuesByKey,
+    );
     assertUnitQty(resolvedStockNum, unit, `رصيد الصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
     assertUnitQty(resolvedOpeningNum, unit, `رصيد أول المدة للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
     assertUnitQty(resolvedMinNum, unit, `حد النقص للصنف «${name}» في النسخة الاحتياطية`, { allowZero: true });
@@ -4030,44 +4143,7 @@ export function buildLocalShopRestoreBundle(
   const nextState: LocalDbState = {
     shop: nextShop,
     items: nextItems,
-    branchStock: Array.isArray(backup.branchStock)
-      ? backup.branchStock
-          .filter((e) => e && isConcreteBranchId(e.branchId) && typeof e.itemId === 'string' && e.itemId)
-          .map((e) => {
-            const linkedItem = nextItems.find((it) => it.id === e.itemId);
-            const resolvedUnit = linkedItem?.unit || e.unit;
-            const rawStock = Math.max(0, Number(e.stockQty) || 0);
-            const rawMin = Math.max(0, Number(e.minStock) || 0);
-            const brStockKey = makeBranchMigrationKey(e.branchId, e.itemId, 'stockQty');
-            const brMinKey = makeBranchMigrationKey(e.branchId, e.itemId, 'minStock');
-            const resolvedStock =
-              brStockKey in migration.valuesByKey ? migration.valuesByKey[brStockKey] : rawStock;
-            const resolvedMin =
-              brMinKey in migration.valuesByKey ? migration.valuesByKey[brMinKey] : rawMin;
-            assertUnitQty(
-              resolvedStock,
-              resolvedUnit,
-              `رصيد الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
-              { allowZero: true },
-            );
-            assertUnitQty(
-              resolvedMin,
-              resolvedUnit,
-              `حد النقص في الفرع للصنف «${clampStr(String(e.itemName || linkedItem?.name || e.itemId), 120)}» في النسخة الاحتياطية`,
-              { allowZero: true },
-            );
-            return {
-              id: makeBranchStockDocId(e.branchId, e.itemId),
-              ownerId: LOCAL_OFFLINE_UID,
-              branchId: e.branchId,
-              itemId: e.itemId,
-              itemName: clampStr(String(e.itemName || ''), 120),
-              unit: e.unit,
-              stockQty: roundQty(resolvedStock),
-              minStock: Math.max(0, roundQty(resolvedMin)),
-            };
-          })
-      : [],
+    branchStock: Array.from(nextBranchStockByDocId.values()),
     parties: nextParties,
     stocktakes: nextStocktakes,
     sales: nextSales,
