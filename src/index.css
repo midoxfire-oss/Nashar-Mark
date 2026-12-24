@@ -1,0 +1,930 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+   Theme Palettes (Light Defaults — Harbor, Mediterranean, Ledger)
+   Overrides Tailwind v4's native --color-sky-* scale + semantic layout tokens
+   so all views re-theme cleanly without !important hacks.
+   ============================================================================ */
+:root,
+html[data-theme="harbor"] {
+  --color-sky-50: #eff7f8;
+  --color-sky-100: #d6ecef;
+  --color-sky-200: #b0d9e0;
+  --color-sky-300: #7cbcc7;
+  --color-sky-400: #469aa9;
+  --color-sky-500: #1f7f93;
+  --color-sky-600: #146c80;
+  --color-sky-700: #0f5666;
+  --color-sky-800: #0b414d;
+  --color-sky-900: #0a343e;
+  --color-sky-950: #062128;
+
+  /* Subtle warm alabaster neutrals */
+  --color-slate-50: #f6f5f1;
+  --color-slate-100: #eeede7;
+  --color-slate-200: #e2e0d8;
+
+  --app-canvas: #f6f5f1;
+  --app-surface: #ffffff;
+  --app-surface-muted: #f2f1ec;
+  --app-border: #e2e0d8;
+  --app-text: #0f1c22;
+  --app-text-muted: #55646c;
+  --card-shadow: 0 1px 2px rgba(10, 45, 54, 0.04);
+
+  --brand-gold: #d4a650;
+  --brand-badge-bg: #0f5666;
+
+  /* Deep maritime petrol sidebar */
+  --sb-bg: #0a2d36;
+  --sb-border: #143f4a;
+  --sb-heading: #ffffff;
+  --sb-subtitle: #93cfd9;
+  --sb-section: #84a8b1;
+  --sb-text: #d6e4e7;
+  --sb-muted: #9ab5bc;
+  --sb-hover: rgba(255, 255, 255, 0.08);
+  --sb-active-bg: rgba(212, 166, 80, 0.16);
+  --sb-active-text: #ffffff;
+  --sb-active-bar: #d4a650;
+  --sb-install-bg: rgba(20, 108, 128, 0.42);
+  --sb-install-hover: rgba(20, 108, 128, 0.65);
+  --sb-install-text: #d6ecef;
+  --sb-accent-text: #8cd0dc;
+  --sb-warn-text: #f3cc7a;
+  --sb-grp-kitchen: #6bd4be;
+  --sb-grp-finance: #e2be72;
+}
+
+html[data-theme="mediterranean"] {
+  --color-sky-50: #f0f6fc;
+  --color-sky-100: #dcebfb;
+  --color-sky-200: #b9d7f5;
+  --color-sky-300: #87b9ec;
+  --color-sky-400: #5297e0;
+  --color-sky-500: #2f7dd1;
+  --color-sky-600: #2574c9;
+  --color-sky-700: #1d5fa7;
+  --color-sky-800: #174b85;
+  --color-sky-900: #153c69;
+  --color-sky-950: #0d2645;
+
+  --color-slate-50: #f4f7fb;
+  --color-slate-100: #eaf0f7;
+  --color-slate-200: #dbe4ef;
+
+  --app-canvas: #f4f7fb;
+  --app-surface: #ffffff;
+  --app-surface-muted: #eff4fa;
+  --app-border: #dbe4ef;
+  --app-text: #0f172a;
+  --app-text-muted: #52637a;
+  --card-shadow: 0 1px 2px rgba(21, 60, 105, 0.045);
+
+  --brand-gold: #93c5fd;
+  --brand-badge-bg: #1d5fa7;
+
+  /* Crisp light coastal sidebar */
+  --sb-bg: #ffffff;
+  --sb-border: #dbe4ef;
+  --sb-heading: #0f172a;
+  --sb-subtitle: #1d5fa7;
+  --sb-section: #64748b;
+  --sb-text: #334155;
+  --sb-muted: #64748b;
+  --sb-hover: #f1f5f9;
+  --sb-active-bg: #eff6ff;
+  --sb-active-text: #154a8a;
+  --sb-active-bar: #1d5fa7;
+  --sb-install-bg: #eff6ff;
+  --sb-install-hover: #dcebfb;
+  --sb-install-text: #154a8a;
+  --sb-accent-text: #1d5fa7;
+  --sb-warn-text: #b45309;
+  --sb-grp-kitchen: #0f766e;
+  --sb-grp-finance: #a16207;
+}
+
+html[data-theme="ledger"] {
+  --color-sky-50: #eef8f5;
+  --color-sky-100: #d4efe7;
+  --color-sky-200: #a8dfd0;
+  --color-sky-300: #73c7b2;
+  --color-sky-400: #3ea890;
+  --color-sky-500: #1d8f76;
+  --color-sky-600: #14856e;
+  --color-sky-700: #0f6b58;
+  --color-sky-800: #0b5445;
+  --color-sky-900: #0a4237;
+  --color-sky-950: #052922;
+
+  --color-slate-50: #f5f7f6;
+  --color-slate-100: #ebefed;
+  --color-slate-200: #dce3e0;
+
+  --app-canvas: #f5f7f6;
+  --app-surface: #ffffff;
+  --app-surface-muted: #eff3f1;
+  --app-border: #d5deda;
+  --app-text: #0f1f1b;
+  --app-text-muted: #4f635d;
+  --card-shadow: 0 1px 1px rgba(10, 66, 55, 0.04);
+
+  --brand-gold: #73c7b2;
+  --brand-badge-bg: #0f6b58;
+
+  /* Calm deep emerald-slate sidebar */
+  --sb-bg: #0d2b26;
+  --sb-border: #18423a;
+  --sb-heading: #ffffff;
+  --sb-subtitle: #8fd6c3;
+  --sb-section: #84aba0;
+  --sb-text: #d6e6e1;
+  --sb-muted: #98b8af;
+  --sb-hover: rgba(255, 255, 255, 0.08);
+  --sb-active-bg: rgba(115, 199, 178, 0.17);
+  --sb-active-text: #ffffff;
+  --sb-active-bar: #73c7b2;
+  --sb-install-bg: rgba(15, 107, 88, 0.45);
+  --sb-install-hover: rgba(15, 107, 88, 0.68);
+  --sb-install-text: #d4efe7;
+  --sb-accent-text: #7fd0bb;
+  --sb-warn-text: #f3cc7a;
+  --sb-grp-kitchen: #7cd4c8;
+  --sb-grp-finance: #e2c27a;
+}
+
+/* ============================================================================
+   Dark Mode Tokens (works cleanly with all 3 accent palettes)
+   ============================================================================ */
+html.dark {
+  color-scheme: dark;
+
+  --app-canvas: #0b1220;
+  --app-surface: #111b2c;
+  --app-surface-muted: #172338;
+  --app-surface-hover: #1e2d47;
+  --app-border: #24344d;
+  --app-border-strong: #334868;
+  --app-text: #f1f5f9;
+  --app-text-muted: #94a3b8;
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+
+  --color-slate-50: #152134;
+  --color-slate-100: #1b2940;
+  --color-slate-200: #24344d;
+
+  --sb-bg: #09101c;
+  --sb-border: #1b2940;
+  --sb-heading: #f8fafc;
+  --sb-section: #7c90ad;
+  --sb-text: #cbd5e1;
+  --sb-muted: #94a3b8;
+  --sb-hover: rgba(255, 255, 255, 0.06);
+  --sb-active-text: #ffffff;
+  --sb-warn-text: #fbbf24;
+
+  /* Luminous accessible accent ink on dark surfaces */
+  --dark-accent-ink: #67c7d8;
+  --dark-accent-soft: rgba(20, 108, 128, 0.22);
+  --dark-accent-border: rgba(70, 154, 169, 0.4);
+  --sb-subtitle: #67c7d8;
+  --sb-active-bg: rgba(212, 166, 80, 0.16);
+  --sb-active-bar: #d4a650;
+  --sb-install-bg: rgba(20, 108, 128, 0.28);
+  --sb-install-hover: rgba(20, 108, 128, 0.45);
+  --sb-install-text: #b7e6ee;
+  --sb-accent-text: #67c7d8;
+  --sb-grp-kitchen: #5eead4;
+  --sb-grp-finance: #e8c474;
+}
+
+html.dark[data-theme="mediterranean"] {
+  --dark-accent-ink: #7bb4f5;
+  --dark-accent-soft: rgba(37, 116, 201, 0.22);
+  --dark-accent-border: rgba(96, 165, 250, 0.4);
+  --sb-subtitle: #7bb4f5;
+  --sb-active-bg: rgba(37, 116, 201, 0.22);
+  --sb-active-bar: #60a5fa;
+  --sb-install-bg: rgba(37, 116, 201, 0.25);
+  --sb-install-hover: rgba(37, 116, 201, 0.42);
+  --sb-install-text: #cfe4fc;
+  --sb-accent-text: #7bb4f5;
+}
+
+html.dark[data-theme="ledger"] {
+  --dark-accent-ink: #6ed4bb;
+  --dark-accent-soft: rgba(15, 107, 88, 0.24);
+  --dark-accent-border: rgba(110, 212, 187, 0.38);
+  --sb-subtitle: #6ed4bb;
+  --sb-active-bg: rgba(110, 212, 187, 0.18);
+  --sb-active-bar: #6ed4bb;
+  --sb-install-bg: rgba(15, 107, 88, 0.3);
+  --sb-install-hover: rgba(15, 107, 88, 0.48);
+  --sb-install-text: #c7efe4;
+  --sb-accent-text: #6ed4bb;
+}
+
+/* ============================================================================
+   Typography Choices (always 1 display + 1 body + IBM Plex Mono for numbers)
+   ============================================================================ */
+:root,
+html[data-font="alexandria"] {
+  --font-display: 'Alexandria', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', monospace;
+}
+
+html[data-font="cairo"] {
+  --font-display: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-sans: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+}
+
+html[data-font="tajawal"] {
+  --font-display: 'Tajawal', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-sans: 'Tajawal', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+}
+
+html[data-font="classic"] {
+  --font-display: 'Readex Pro', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+}
+
+/* ============================================================================
+   Base Layer
+   ============================================================================ */
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--app-canvas);
+    color: var(--app-text);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle hover highlight & ledger striping for data tables */
+  table tbody tr {
+    transition: background-color 120ms ease;
+  }
+
+  html[data-theme="ledger"]:not(.dark) main table tbody tr:nth-child(even) {
+    background-color: rgba(15, 107, 88, 0.028);
+  }
+
+  html.dark[data-theme="ledger"] main table tbody tr:nth-child(even) {
+    background-color: rgba(110, 212, 187, 0.035);
+  }
+
+  /* Dark mode native form inputs */
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  html.dark select,
+  html.dark textarea {
+    background-color: #0d1626;
+    border-color: var(--app-border-strong);
+    color: var(--app-text);
+  }
+
+  html.dark input::placeholder,
+  html.dark textarea::placeholder {
+    color: #7c90ad;
+  }
+
+  html.dark select option {
+    background-color: #111b2c;
+    color: #f1f5f9;
+  }
+}
+
+/* ============================================================================
+   Dark Mode Semantic Utility Adaptation (zero !important)
+   Keeps pure white text on colored solid buttons (bg-sky-700, bg-emerald-700,
+   bg-red-700, bg-amber-700, bg-slate-900) and preserves crisp white paper
+   inside .receipt-paper containers.
+   ============================================================================ */
+@layer utilities {
+  /* Light subtle card elevation for existing surface panels */
+  main .bg-white.border.rounded-xl,
+  main .bg-white.border.rounded-2xl {
+    box-shadow: var(--card-shadow);
+  }
+
+  /* Dark mode surfaces */
+  html.dark .bg-white {
+    background-color: var(--app-surface);
+  }
+  html.dark .bg-slate-50 {
+    background-color: var(--app-surface-muted);
+  }
+  html.dark .bg-slate-50\/50,
+  html.dark .bg-slate-50\/70,
+  html.dark .bg-slate-50\/80 {
+    background-color: rgba(23, 35, 56, 0.65);
+  }
+  html.dark .bg-slate-100 {
+    background-color: #1b2940;
+  }
+  html.dark .bg-slate-200 {
+    background-color: #24344d;
+  }
+  html.dark .bg-slate-900 {
+    background-color: #1e2f4a;
+    border-color: #334868;
+  }
+  html.dark .hover\:bg-slate-800:hover {
+    background-color: #283e60;
+  }
+  html.dark .hover\:bg-slate-50:hover,
+  html.dark .hover\:bg-slate-100:hover {
+    background-color: var(--app-surface-hover);
+  }
+
+  /* Dark mode borders & dividers */
+  html.dark .border-slate-100,
+  html.dark .border-slate-200 {
+    border-color: var(--app-border);
+  }
+  html.dark .border-slate-300 {
+    border-color: var(--app-border-strong);
+  }
+  html.dark .divide-slate-100 > :not(:last-child),
+  html.dark .divide-slate-200 > :not(:last-child) {
+    border-color: var(--app-border);
+  }
+
+  /* Dark mode typography */
+  html.dark .text-slate-900,
+  html.dark .text-slate-800 {
+    color: var(--app-text);
+  }
+  html.dark .text-slate-700 {
+    color: #d6e0ec;
+  }
+  html.dark .text-slate-600 {
+    color: #b4c2d4;
+  }
+  html.dark .text-slate-500 {
+    color: #94a3b8;
+  }
+  html.dark .text-slate-400 {
+    color: #8295ae;
+  }
+  html.dark .hover\:text-slate-900:hover {
+    color: #ffffff;
+  }
+
+  /* Dark mode accent tints & text (keeps bg-sky-700/800 rich for white text) */
+  html.dark .bg-sky-50,
+  html.dark .bg-sky-50\/40,
+  html.dark .bg-sky-50\/50,
+  html.dark .bg-sky-50\/60,
+  html.dark .bg-sky-100 {
+    background-color: var(--dark-accent-soft);
+  }
+  html.dark .hover\:bg-sky-50:hover,
+  html.dark .hover\:bg-sky-50\/40:hover,
+  html.dark .hover\:bg-sky-100:hover {
+    background-color: var(--dark-accent-border);
+  }
+  html.dark .border-sky-100,
+  html.dark .border-sky-200,
+  html.dark .border-sky-300 {
+    border-color: var(--dark-accent-border);
+  }
+  html.dark .text-sky-600,
+  html.dark .text-sky-700,
+  html.dark .text-sky-800,
+  html.dark .text-sky-900,
+  html.dark .text-sky-950 {
+    color: var(--dark-accent-ink);
+  }
+
+  /* Dark mode semantic status surfaces (emerald, amber, red, blue, indigo, teal, violet) */
+  html.dark .bg-emerald-50,
+  html.dark .bg-emerald-50\/50,
+  html.dark .bg-emerald-100 {
+    background-color: rgba(16, 185, 129, 0.14);
+  }
+  html.dark .border-emerald-200,
+  html.dark .border-emerald-300 {
+    border-color: rgba(52, 211, 153, 0.32);
+  }
+  html.dark .text-emerald-700,
+  html.dark .text-emerald-800,
+  html.dark .text-emerald-900 {
+    color: #6ee7b7;
+  }
+
+  html.dark .bg-amber-50,
+  html.dark .bg-amber-50\/50,
+  html.dark .bg-amber-100 {
+    background-color: rgba(245, 158, 11, 0.14);
+  }
+  html.dark .hover\:bg-amber-100:hover {
+    background-color: rgba(245, 158, 11, 0.24);
+  }
+  html.dark .border-amber-200,
+  html.dark .border-amber-300 {
+    border-color: rgba(251, 191, 36, 0.34);
+  }
+  html.dark .text-amber-700,
+  html.dark .text-amber-800,
+  html.dark .text-amber-900,
+  html.dark .text-amber-950 {
+    color: #fcd34d;
+  }
+
+  html.dark .bg-red-50,
+  html.dark .bg-red-50\/50,
+  html.dark .bg-red-100 {
+    background-color: rgba(239, 68, 68, 0.14);
+  }
+  html.dark .hover\:bg-red-50:hover,
+  html.dark .hover\:bg-red-100:hover {
+    background-color: rgba(239, 68, 68, 0.24);
+  }
+  html.dark .border-red-200,
+  html.dark .border-red-300 {
+    border-color: rgba(248, 113, 113, 0.34);
+  }
+  html.dark .text-red-700,
+  html.dark .text-red-800,
+  html.dark .text-red-900 {
+    color: #fca5a5;
+  }
+
+  html.dark .bg-indigo-50,
+  html.dark .bg-indigo-100 {
+    background-color: rgba(99, 102, 241, 0.15);
+  }
+  html.dark .border-indigo-200 {
+    border-color: rgba(129, 140, 248, 0.35);
+  }
+  html.dark .text-indigo-700,
+  html.dark .text-indigo-800,
+  html.dark .text-indigo-900 {
+    color: #a5b4fc;
+  }
+
+  html.dark .bg-violet-50,
+  html.dark .bg-purple-50 {
+    background-color: rgba(139, 92, 246, 0.15);
+  }
+  html.dark .text-violet-700,
+  html.dark .text-purple-700 {
+    color: #c4b5fd;
+  }
+
+  html.dark .bg-teal-50,
+  html.dark .bg-cyan-50 {
+    background-color: rgba(20, 184, 166, 0.14);
+  }
+  html.dark .text-teal-700,
+  html.dark .text-cyan-700 {
+    color: #5eead4;
+  }
+
+  /* Dark-mode contrast for opacity-variant alert/filter surfaces that the
+     plain-token overrides above do not match (e.g. the ItemsView stock
+     filter alert bg-sky-50/70 kept a near-white background while its text
+     was remapped to pale accent ink). */
+  html.dark .bg-sky-50\/70,
+  html.dark .bg-sky-50\/30 {
+    background-color: var(--dark-accent-soft);
+  }
+  html.dark .stock-filter-alert {
+    background-color: var(--dark-accent-soft);
+    border-color: var(--dark-accent-border);
+    color: #e0f2fe;
+  }
+  html.dark .stock-filter-alert strong {
+    color: #ffffff;
+  }
+  html.dark .bg-slate-200\/70 {
+    background-color: #24344d;
+  }
+  html.dark .bg-red-50\/40,
+  html.dark .bg-red-50\/30 {
+    background-color: rgba(239, 68, 68, 0.16);
+  }
+  html.dark .bg-amber-50\/30,
+  html.dark .bg-amber-50\/40 {
+    background-color: rgba(245, 158, 11, 0.16);
+  }
+  html.dark .bg-emerald-50\/40,
+  html.dark .bg-emerald-50\/60 {
+    background-color: rgba(16, 185, 129, 0.16);
+  }
+  html.dark .text-red-600 {
+    color: #fca5a5;
+  }
+  html.dark .text-amber-600 {
+    color: #fcd34d;
+  }
+  html.dark .border-red-400,
+  html.dark .border-red-500 {
+    border-color: rgba(248, 113, 113, 0.55);
+  }
+  html.dark .border-amber-400,
+  html.dark .border-amber-500 {
+    border-color: rgba(251, 191, 36, 0.55);
+  }
+  /* Rose status surfaces (storage/closing feedback) */
+  html.dark .bg-rose-50 {
+    background-color: rgba(244, 63, 94, 0.15);
+  }
+  html.dark .border-rose-200 {
+    border-color: rgba(251, 113, 133, 0.35);
+  }
+  html.dark .text-rose-600,
+  html.dark .text-rose-700,
+  html.dark .text-rose-800 {
+    color: #fda4af;
+  }
+
+  /* Keep receipt / thermal ticket previews crisp white paper even in dark mode */
+  html.dark .receipt-paper,
+  html.dark .receipt-paper .bg-white {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+  html.dark .receipt-paper .bg-slate-50 {
+    background-color: #f8fafc;
+  }
+  html.dark .receipt-paper .border-slate-100,
+  html.dark .receipt-paper .border-slate-200 {
+    border-color: #e2e8f0;
+  }
+  html.dark .receipt-paper .border-slate-300 {
+    border-color: #cbd5e1;
+  }
+  html.dark .receipt-paper .divide-slate-100 > :not(:last-child) {
+    border-color: #e2e8f0;
+  }
+  html.dark .receipt-paper .text-slate-900,
+  html.dark .receipt-paper .text-slate-800 {
+    color: #0f172a;
+  }
+  html.dark .receipt-paper .text-slate-700 {
+    color: #334155;
+  }
+  html.dark .receipt-paper .text-slate-600 {
+    color: #475569;
+  }
+  html.dark .receipt-paper .text-slate-500 {
+    color: #64748b;
+  }
+  html.dark .receipt-paper .text-slate-400 {
+    color: #94a3b8;
+  }
+  html.dark .receipt-paper .text-amber-700 {
+    color: #b45309;
+  }
+}
+
+/* ============================================================================
+   Icon Styling Modes (Duotone, Bold, Classic) for lucide-react SVGs
+   ============================================================================ */
+html[data-icon-style="duotone"] svg.lucide:not([data-icon-plain]) {
+  stroke-width: 1.85;
+}
+
+html[data-icon-style="duotone"]
+  svg.lucide:not([data-icon-plain]):not([class*="lucide-chevron-"]):not([class*="lucide-arrow-"]):not(.lucide-x):not(.lucide-check):not(.lucide-plus):not(.lucide-minus):not(.lucide-menu):not(.lucide-log-out):not(.lucide-log-in):not(.lucide-refresh-cw):not(.lucide-rotate-ccw):not(.lucide-loader-2):not(.lucide-loader-circle):not(.lucide-search):not(.lucide-percent):not(.lucide-external-link):not(.lucide-download):not(.lucide-upload):not(.lucide-wifi-off):not(.lucide-panel-right-close):not(.lucide-panel-right-open)
+  :is(path, circle, rect, polygon, ellipse) {
+  fill: currentColor;
+  fill-opacity: 0.14;
+}
+
+html[data-icon-style="bold"] svg.lucide {
+  stroke-width: 2.35;
+}
+
+html[data-icon-style="classic"] svg.lucide {
+  stroke-width: 1.75;
+}
+
+/* ============================================================================
+   Reduced Motion
+   ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+   Print Styles (always force light crisp ink even when dark mode is active)
+   ============================================================================ */
+@media print {
+  html,
+  html.dark,
+  body,
+  #root {
+    color-scheme: light;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  /* For direct Ctrl+P on the main app window (standalone iframe & downloaded
+     HTML use body.mersaa-print-doc and do not need shell hiding). */
+  body:not(.mersaa-print-doc) aside,
+  body:not(.mersaa-print-doc) header {
+    display: none !important;
+  }
+
+  body:not(.mersaa-print-doc) main {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  /* Flatten fixed modal backdrops so multi-page invoices/statements paginate */
+  .print-modal-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    pointer-events: auto !important;
+  }
+
+  .print-only {
+    display: block !important;
+    position: static !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .print-only.print-labels-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 4mm !important;
+    width: 100% !important;
+  }
+
+  /* Prevent horizontal/vertical clipping inside scrollable table wrappers */
+  .print-only .overflow-x-auto,
+  .print-only .overflow-y-auto,
+  .print-only .overflow-hidden {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  /* Keep dark-mode classes legible with crisp ink on white paper */
+  .print-only .bg-white,
+  .print-only .bg-slate-50 {
+    background-color: #ffffff !important;
+  }
+  .print-only .text-slate-900,
+  .print-only .text-slate-800,
+  .print-only .text-slate-700,
+  .print-only .text-slate-600 {
+    color: #0f172a !important;
+  }
+  .print-only .text-slate-500 {
+    color: #475569 !important;
+  }
+
+  /* Clean multi-page table pagination for A4 reports and statements.
+     Use :where() so 58mm/80mm thermal receipt rules (even when nested inside
+     .print-only as in PrintReceiptModal) always override these defaults. */
+  :where(.print-only) table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  :where(.print-only) thead {
+    display: table-header-group;
+  }
+  :where(.print-only) tfoot {
+    display: table-row-group;
+  }
+  :where(.print-only) tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  :where(.print-only table th),
+  :where(.print-only table td) {
+    padding: 4px 5px !important;
+    font-size: 9.5px !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .receipt-frame {
+    border: 1.5px solid #0f172a !important;
+    border-radius: 6px !important;
+  }
+  .print-paper-80mm {
+    box-sizing: border-box !important;
+    width: 72mm !important;
+    max-width: 72mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+  .print-paper-80mm .receipt-frame {
+    border: none !important;
+    padding: 0 !important;
+  }
+  .print-paper-58mm {
+    /* 58mm thermal paper prints ~48mm wide; with the 4mm page margin
+       the content box is 50mm, so the receipt (incl. padding) must
+       stay within 48mm or the left (totals) edge is clipped. */
+    box-sizing: border-box !important;
+    width: 48mm !important;
+    max-width: 48mm !important;
+    margin: 0 auto !important;
+    padding: 1mm !important;
+    font-size: 9.5px !important;
+    line-height: 1.3 !important;
+    overflow-wrap: break-word !important;
+  }
+  .print-paper-58mm *,
+  .print-paper-58mm *::before,
+  .print-paper-58mm *::after {
+    box-sizing: border-box !important;
+    max-width: 100% !important;
+  }
+  .print-paper-58mm .receipt-frame {
+    border: none !important;
+    padding: 0 !important;
+  }
+  .print-paper-58mm .receipt-logo {
+    max-height: 32px !important;
+    max-width: 100px !important;
+    margin-bottom: 2px !important;
+  }
+  .print-paper-58mm .receipt-header { padding-bottom: 4px !important; }
+  .print-paper-58mm .receipt-notes,
+  .print-paper-58mm .receipt-footer {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .print-paper-58mm.receipt-compact-both .receipt-logo {
+    max-height: 24px !important;
+    max-width: 80px !important;
+    margin-bottom: 0 !important;
+  }
+  .print-paper-58mm.receipt-compact-both .receipt-header { padding-bottom: 2px !important; }
+  .print-paper-58mm.receipt-compact-both .receipt-menu-qr svg { width: 40px !important; height: 40px !important; }
+  .print-paper-58mm.receipt-compact-both .receipt-qr svg { width: 72px !important; height: 72px !important; }
+  .print-paper-58mm.receipt-compact-both .receipt-footer { padding-top: 2px !important; line-height: 1.25 !important; }
+  .print-paper-58mm .receipt-footer-message { font-size: 9px !important; line-height: 1.2 !important; overflow-wrap: anywhere !important; word-break: break-word !important; }
+  .print-paper-58mm .receipt-notes { overflow-wrap: anywhere !important; word-break: break-word !important; }
+  .print-paper-80mm.receipt-compact-80 { padding: 2mm !important; }
+  .print-paper-80mm.receipt-compact-80 > * + * { margin-top: 6px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-header { padding-bottom: 6px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-logo { max-height: 48px !important; max-width: 160px !important; margin-bottom: 2px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-qr { padding-top: 4px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-qr svg { width: 96px !important; height: 96px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-menu-qr svg { width: 48px !important; height: 48px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-notes,
+  .print-paper-80mm.receipt-compact-80 .receipt-totals { padding-top: 4px !important; }
+  .print-paper-80mm.receipt-compact-80 .receipt-footer { padding-top: 4px !important; line-height: 1.3 !important; }
+  .print-paper-80mm .receipt-footer-message,
+  .print-paper-80mm .receipt-notes { overflow-wrap: anywhere !important; word-break: break-word !important; }
+  .print-paper-58mm .receipt-commission { padding-top: 2px !important; margin-top: 2px !important; font-size: 9.5px !important; line-height: 1.25 !important; }
+  .print-paper-58mm .receipt-commission > * + * { margin-top: 0 !important; }
+  .print-paper-58mm .receipt-notes { font-size: 10px !important; line-height: 1.3 !important; padding-top: 2px !important; }
+  .print-paper-58mm .receipt-footer { padding-top: 2px !important; }
+  .print-paper-80mm.receipt-tight-80 { padding: 1.5mm !important; }
+  .print-paper-80mm.receipt-tight-80 > * + * { margin-top: 4px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-header { padding-bottom: 2px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-header h2 { font-size: 16px !important; line-height: 1.25 !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-logo { max-height: 36px !important; max-width: 130px !important; margin-bottom: 0 !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-info { padding: 6px !important; gap: 4px !important; }
+  .print-paper-80mm.receipt-tight-80 table th,
+  .print-paper-80mm.receipt-tight-80 table td { padding-top: 4px !important; padding-bottom: 4px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-totals { padding-top: 2px !important; line-height: 1.3 !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-commission { padding-top: 2px !important; margin-top: 2px !important; line-height: 1.3 !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-commission > * + * { margin-top: 0 !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-notes { padding-top: 2px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-qr { padding-top: 2px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-qr svg { width: 80px !important; height: 80px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-menu-qr svg { width: 40px !important; height: 40px !important; }
+  .print-paper-80mm.receipt-tight-80 .receipt-footer { padding-top: 2px !important; line-height: 1.25 !important; }
+  .print-paper-58mm.receipt-tight-58 > * + * { margin-top: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-header { padding-bottom: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-header h2 { font-size: 15px !important; line-height: 1.25 !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-logo { max-height: 20px !important; max-width: 80px !important; margin-bottom: 0 !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-info { padding: 4px !important; gap: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 table th,
+  .print-paper-58mm.receipt-tight-58 table td { padding-top: 2px !important; padding-bottom: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-totals { padding-top: 2px !important; line-height: 1.25 !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-notes { font-size: 9px !important; line-height: 1.25 !important; padding-top: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-qr { padding-top: 2px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-qr svg { width: 60px !important; height: 60px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-menu-qr svg { width: 36px !important; height: 36px !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-footer { padding-top: 2px !important; line-height: 1.2 !important; }
+  .print-paper-58mm.receipt-tight-58 .receipt-footer-message { font-size: 8px !important; line-height: 1.15 !important; }
+  .print-paper-58mm table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+  }
+  /* RTL columns: item | qty | price | total (total is the left edge) */
+  .print-paper-58mm table th:nth-child(1),
+  .print-paper-58mm table td:nth-child(1) {
+    width: 30% !important;
+  }
+  .print-paper-58mm table th:nth-child(2),
+  .print-paper-58mm table td:nth-child(2) {
+    width: 18% !important;
+  }
+  .print-paper-58mm table th:nth-child(3),
+  .print-paper-58mm table td:nth-child(3) {
+    width: 24% !important;
+  }
+  .print-paper-58mm table th:nth-child(4),
+  .print-paper-58mm table td:nth-child(4) {
+    width: 28% !important;
+  }
+  .print-paper-58mm table th,
+  .print-paper-58mm table td {
+    padding: 2px 1px !important;
+    font-size: 9px !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+  }
+  /* Long item names wrap instead of pushing the total column off-paper */
+  .print-paper-58mm table td:nth-child(1) {
+    white-space: normal !important;
+  }
+  /* Amounts (qty/price/total) stay on one line; only the item name wraps. */
+  .print-paper-58mm table th:nth-child(2),
+  .print-paper-58mm table th:nth-child(3),
+  .print-paper-58mm table th:nth-child(4),
+  .print-paper-58mm table td:nth-child(2),
+  .print-paper-58mm table td:nth-child(3),
+  .print-paper-58mm table td:nth-child(4) {
+    white-space: nowrap !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
+    font-size: 8.5px !important;
+  }
+  .print-paper-a4 {
+    width: 190mm !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    padding: 8mm !important;
+    font-size: 13px !important;
+  }
+  .print-label-card {
+    border: 1px dashed #64748b !important;
+    padding: 3mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    text-align: center !important;
+  }
+  @page {
+    margin: 6mm;
+  }
+}
+

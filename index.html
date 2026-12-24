@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>نشار — إدارة الأصناف ونقاط البيع</title>
+    <meta
+      name="description"
+      content="نظام متكامل لإدارة محلات الإكسسوارات والسوبر ماركت والهايبر ماركت والأصناف المتنوعة: فواتير المبيعات والمشتريات، الورديات والكاشير، الأصناف والمخزون والجرد، الخزينة، والتقارير المالية."
+    />
+    <meta property="og:title" content="نشار — إدارة الأصناف ونقاط البيع" />
+    <meta
+      property="og:description"
+      content="نظام متكامل لإدارة محلات الإكسسوارات والسوبر ماركت والهايبر ماركت والأصناف المتنوعة: فواتير المبيعات والمشتريات، الورديات والكاشير، الأصناف والمخزون والجرد، الخزينة، والتقارير المالية."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0a2d36" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="نشار" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Alexandria:wght@500;600;700&family=Cairo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Readex+Pro:wght@500;600;700&family=Tajawal:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('mersaa_appearance_v1');
+          var p = raw ? JSON.parse(raw) : {};
+          var root = document.documentElement;
+          var pal = ['harbor', 'mediterranean', 'ledger'].indexOf(p.palette) >= 0 ? p.palette : 'harbor';
+          var ic = ['duotone', 'bold', 'classic'].indexOf(p.iconStyle) >= 0 ? p.iconStyle : 'duotone';
+          var fn = ['alexandria', 'cairo', 'tajawal', 'classic'].indexOf(p.font) >= 0 ? p.font : 'alexandria';
+          root.setAttribute('data-theme', pal);
+          root.setAttribute('data-icon-style', ic);
+          root.setAttribute('data-font', fn);
+          if (p.mode === 'dark') {
+            root.classList.add('dark');
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#0b1220');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[var(--app-canvas)] text-[var(--app-text)] antialiased selection:bg-sky-100 selection:text-sky-900">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,1559 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isShopOwnerPath(shopId) {
+      return isSignedIn() && request.auth.uid == shopId;
+    }
+
+    function isShopMasterOwner(shopId) {
+      return isVerifiedUser() &&
+        request.auth.uid == shopId &&
+        exists(/databases/$(database)/documents/shops/$(shopId)) &&
+        get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string &&
+        id.size() >= 5 &&
+        id.size() <= 120 &&
+        id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function hasAuthEmail() {
+      return isVerifiedUser() && ('email' in request.auth.token) && request.auth.token.email is string;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function branchLinkPath() {
+      return /databases/$(database)/documents/branchLinks/$(authEmailLower());
+    }
+
+    function hasBranchAccess(shopId) {
+      return hasAuthEmail() &&
+        isValidEmailDocId(authEmailLower()) &&
+        exists(branchLinkPath()) &&
+        get(branchLinkPath()).data.shopId == shopId &&
+        get(branchLinkPath()).data.active == true;
+    }
+
+    function assignedBranchId(shopId) {
+      return get(branchLinkPath()).data.branchId;
+    }
+
+    function isBranchMemberOf(shopId, branchId) {
+      return hasBranchAccess(shopId) &&
+        branchId is string &&
+        branchId.size() >= 1 &&
+        assignedBranchId(shopId) == branchId;
+    }
+
+    function canReadShopCatalog(shopId) {
+      return isShopOwnerPath(shopId) || hasBranchAccess(shopId);
+    }
+
+    // List rules are path-based (shops/{shopId}/… already scopes the
+    // tenant; writes enforce ownerId == shopId) so subscriptions need
+    // no where('ownerId') filter and therefore no composite indexes.
+    // Branch lists still require the branchId equality in the query.
+    function canReadBranchScoped(shopId, data) {
+      return isShopOwnerPath(shopId) ||
+        (hasBranchAccess(shopId) &&
+          data.ownerId == shopId &&
+          'branchId' in data &&
+          data.branchId == assignedBranchId(shopId));
+    }
+
+    // A sale may carry shiftId only while that shift is confirmed open at
+    // write time (not a stale client cache read). A nonexistent shift is
+    // allowed so backup restore can re-create historical sales before
+    // their (closed) shifts are restored; it attaches to no live Z.
+    function shiftOpenAtWrite(shopId, data) {
+      return !('shiftId' in data) ||
+        (isValidId(data.shiftId) &&
+          (!exists(/databases/$(database)/documents/shops/$(shopId)/shifts/$(data.shiftId)) ||
+            (get(/databases/$(database)/documents/shops/$(shopId)/shifts/$(data.shiftId)).data.ownerId == shopId &&
+             get(/databases/$(database)/documents/shops/$(shopId)/shifts/$(data.shiftId)).data.status == 'مفتوحة')));
+    }
+
+    function isValidOptionalBranchId(data) {
+      return !('branchId' in data) || isValidId(data.branchId);
+    }
+
+    // Invoice counters only ever move forward. The old rules let a valid
+    // full-profile update set any counter value, so two devices reading the
+    // same nextSaleSeq both issued the same INV-#### (and restore/reset
+    // could roll the counter back over already-issued numbers).
+    function countersNeverDecrease() {
+      return (!(existing().get('nextSaleSeq', 1) is int) ||
+              incoming().get('nextSaleSeq', existing().get('nextSaleSeq', 1)) >= existing().get('nextSaleSeq', 1)) &&
+             (!(existing().get('nextPurchaseSeq', 1) is int) ||
+              incoming().get('nextPurchaseSeq', existing().get('nextPurchaseSeq', 1)) >= existing().get('nextPurchaseSeq', 1));
+    }
+
+    // A linked branch device may reserve exactly one plain invoice seq:
+    // counter +1 and nothing else. This lets branch sales share the shop
+    // INV-#### sequence atomically instead of timestamp numbers.
+    function isBranchCounterReservation(shopId) {
+      return isVerifiedUser() &&
+        hasBranchAccess(shopId) &&
+        existing().ownerId == shopId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        ((incoming().diff(existing()).affectedKeys().hasOnly(['nextSaleSeq', 'updatedAt']) &&
+          existing().nextSaleSeq is int &&
+          incoming().nextSaleSeq == existing().nextSaleSeq + 1) ||
+         (incoming().diff(existing()).affectedKeys().hasOnly(['nextPurchaseSeq', 'updatedAt']) &&
+          existing().nextPurchaseSeq is int &&
+          incoming().nextPurchaseSeq == existing().nextPurchaseSeq + 1));
+    }
+
+    function isValidInvoiceNumberReservation(data, shopId) {
+      return data.keys().hasOnly(['ownerId', 'branchId', 'kind', 'invoiceNumber', 'recordId', 'createdAt']) &&
+        data.keys().hasAll(['ownerId', 'branchId', 'kind', 'invoiceNumber', 'recordId', 'createdAt']) &&
+        data.ownerId == shopId &&
+        data.branchId is string && isValidId(data.branchId) &&
+        data.kind in ['sale', 'purchase'] &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        data.recordId is string && isValidId(data.recordId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOwnerFieldForWrite(data, shopId) {
+      return data.ownerId == shopId &&
+        (request.auth.uid == shopId || ('branchId' in data && isBranchMemberOf(shopId, data.branchId)));
+    }
+
+    function isOwnerOrBranchWrite(shopId, data) {
+      return isShopMasterOwner(shopId) ||
+        ('branchId' in data && isBranchMemberOf(shopId, data.branchId));
+    }
+
+    function isValidBranch(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'code', 'address', 'phone', 'linkedEmail',
+          'isMain', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'code', 'address', 'phone', 'linkedEmail',
+          'isMain', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.code is string && data.code.size() <= 20 &&
+        data.address is string && data.address.size() <= 150 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.linkedEmail is string && (data.linkedEmail == '' || isValidEmailDocId(data.linkedEmail)) &&
+        data.isMain is bool &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBranchDirectoryEntry(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'name', 'isMain', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'isMain', 'active', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.isMain is bool &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBranchLink(data, emailKey) {
+      return data.keys().hasAll([
+          'ownerId', 'shopId', 'branchId', 'email', 'branchName', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'shopId', 'branchId', 'email', 'branchName', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+        data.shopId is string && data.shopId == request.auth.uid && isValidId(data.shopId) &&
+        data.branchId is string && isValidId(data.branchId) &&
+        data.email is string && data.email == emailKey && isValidEmailDocId(data.email) &&
+        data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 80 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBranchStockEntry(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'branchId', 'itemId', 'itemName', 'unit', 'stockQty', 'minStock', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'branchId', 'itemId', 'itemName', 'unit', 'stockQty', 'minStock', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        data.branchId is string && isValidId(data.branchId) &&
+        data.itemId is string && isValidId(data.itemId) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+        isValidUnit(data.unit) &&
+        data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000 &&
+        data.minStock is number && data.minStock >= 0 && data.minStock <= 100000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalDateStr(data, key) {
+      return !(key in data) || (data[key] is string && (data[key] == '' || isValidDateStr(data[key])));
+    }
+
+    function isValidUnit(u) {
+      return u in ['كجم', 'جم', 'لتر', 'مل', 'صندوق', 'قطعة', 'وجبة'];
+    }
+
+    function isValidCategory(c) {
+      return c is string && c.size() >= 1 && c.size() <= 40;
+    }
+
+    function isValidShopProfile(data, shopId) {
+      // Optimized to stay well under Firestore's 1,000-expression evaluation cap
+      // even when all optional settings and ETA fields are populated together.
+      return data.keys().hasOnly([
+          'ownerId', 'shopName', 'currency', 'phone', 'address', 'nextSaleSeq', 'nextPurchaseSeq',
+          'idleLockMinutes', 'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate',
+          'taxInclusive', 'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
+          'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+          'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
+          'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
+          'etaIssuerStreet', 'etaIssuerBuildingNumber',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 100 &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12 &&
+        data.get('phone', '').size() <= 30 &&
+        data.get('address', '').size() <= 150 &&
+        data.nextSaleSeq is int && data.nextSaleSeq >= 1 && data.nextSaleSeq <= 10000000 &&
+        data.nextPurchaseSeq is int && data.nextPurchaseSeq >= 1 && data.nextPurchaseSeq <= 10000000 &&
+        data.get('idleLockMinutes', 1) is int && data.get('idleLockMinutes', 1) >= 1 && data.get('idleLockMinutes', 1) <= 120 &&
+        data.get('onboardingCompleted', false) is bool &&
+        data.get('market', 'OTHER') in ['EG', 'SA', 'OTHER'] &&
+        data.get('businessType', 'general') in ['seafood', 'meat', 'poultry', 'grills', 'general', 'cafe'] &&
+        data.get('taxEnabled', false) is bool &&
+        data.get('taxRate', 0) >= 0 && data.get('taxRate', 0) <= 50 &&
+        data.get('taxInclusive', false) is bool &&
+        data.get('taxRegistrationNumber', '').size() <= 40 &&
+        (!('marketTaxNumbers' in data) || (
+          data.marketTaxNumbers is map &&
+          data.marketTaxNumbers.keys().hasOnly(['EG', 'SA', 'OTHER']) &&
+          data.marketTaxNumbers.get('EG', '').size() <= 40 &&
+          data.marketTaxNumbers.get('SA', '').size() <= 40 &&
+          data.marketTaxNumbers.get('OTHER', '').size() <= 40
+        )) &&
+        data.get('foodCostAlertPercent', 1) >= 1 && data.get('foodCostAlertPercent', 1) <= 100 &&
+        data.get('foodCostMethod', 'lastPurchase') in ['lastPurchase', 'weightedAvg'] &&
+        data.get('requireOpenShift', false) is bool &&
+        data.get('maxDiscountWithoutPin', 0) >= 0 && data.get('maxDiscountWithoutPin', 0) <= 100 &&
+        data.get('printPaperSize', '80mm') in ['80mm', '58mm', 'a4'] &&
+        data.get('logoUrl', '').size() <= 45000 &&
+        data.get('showKitchenPreview', false) is bool &&
+        data.get('showMenuQrOnInvoice', true) is bool &&
+        data.get('invoiceFooterMessage', '').size() <= 120 &&
+        (!('deliveryPlatforms' in data) || (data.deliveryPlatforms is list && data.deliveryPlatforms.size() <= 20)) &&
+        data.get('etaEnabled', false) is bool &&
+        data.get('etaEnvironment', 'preprod') in ['preprod', 'prod'] &&
+        data.get('etaActivityCode', '').size() <= 20 &&
+        data.get('etaBranchId', '').size() <= 20 &&
+        data.get('etaDocumentTypeVersion', '1.0') in ['0.9', '1.0'] &&
+        data.get('etaDefaultItemType', 'EGS') in ['EGS', 'GS1'] &&
+        data.get('etaDefaultItemCode', '').size() <= 64 &&
+        data.get('etaIssuerGovernorate', '').size() <= 60 &&
+        data.get('etaIssuerRegionCity', '').size() <= 60 &&
+        data.get('etaIssuerStreet', '').size() <= 120 &&
+        data.get('etaIssuerBuildingNumber', '').size() <= 30 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFishItem(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'unit', 'buyPrice', 'sellPrice', 'stockQty', 'minStock', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'unit', 'buyPrice', 'sellPrice', 'openingStock',
+          'stockQty', 'minStock', 'imageUrl', 'barcode', 'active', 'isDemo', 'itemKind', 'taxExempt', 'showInMenu',
+          'businessType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        isValidCategory(data.category) &&
+        isValidUnit(data.unit) &&
+        data.buyPrice is number && data.buyPrice >= 0 && data.buyPrice <= 1000000 &&
+        data.sellPrice is number && data.sellPrice >= 0 && data.sellPrice <= 1000000 &&
+        (!('openingStock' in data) || (data.openingStock is number && data.openingStock >= 0 && data.openingStock <= 1000000)) &&
+        data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000 &&
+        data.minStock is number && data.minStock >= 0 && data.minStock <= 100000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 45000)) &&
+        (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
+        data.active is bool &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        (!('itemKind' in data) || (data.itemKind is string && data.itemKind in ['عادي', 'طبق بيع', 'خام ومخزون'])) &&
+        (!('taxExempt' in data) || data.taxExempt is bool) &&
+        (!('showInMenu' in data) || data.showInMenu is bool) &&
+        (!('businessType' in data) || (data.businessType is string && data.businessType in ['seafood', 'meat', 'poultry', 'grills', 'general', 'cafe'])) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPartyAccount(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'name', 'phone', 'type', 'accountType', 'openingBalance', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'phone', 'type', 'accountType', 'openingBalance', 'notes', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 20 &&
+        data.type in ['عميل', 'مورد', 'عميل ومورد'] &&
+        data.accountType is string && data.accountType.size() >= 1 && data.accountType.size() <= 20 &&
+        data.accountType in ['نقدي', 'آجل', 'مختلط'] &&
+        data.openingBalance is number && data.openingBalance >= 0 && data.openingBalance <= 10000000 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStocktakeRecord(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'stocktakeDate', 'type', 'items', 'totalDiffValue', 'notes', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'stocktakeDate', 'type', 'items', 'totalDiffValue', 'notes', 'branchId', 'createdAt']) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        isValidDateStr(data.stocktakeDate) &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 30 &&
+        data.type in ['جرد دوري', 'رصيد أول المدة'] &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map &&
+        data.totalDiffValue is number && data.totalDiffValue >= -10000000 && data.totalDiffValue <= 10000000 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSaleInvoice(data, shopId) {
+      // Optimized to stay well under Firestore's 1,000-expression evaluation cap
+      // even when all optional invoice fields are populated simultaneously.
+      return data.keys().hasOnly([
+          'ownerId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'items',
+          'subtotal', 'serviceFee', 'discount', 'total', 'totalCost', 'paidAmount',
+          'paymentMethod', 'status', 'notes', 'invoiceDate', 'branchId', 'shiftId', 'orderType',
+          'tableName', 'noShift', 'subtotalBeforeTax', 'taxAmount', 'taxRate', 'taxInclusive',
+          'deliveryFee', 'deliveryPlatformName', 'deliveryCommissionPercent', 'deliveryCommissionType', 'deliveryCommissionFixedAmount',
+          'deliveryCommissionAmount', 'platformCommissionSettled', 'currency', 'market', 'sellerName', 'sellerPhone', 'sellerAddress',
+          'sellerTaxNumber', 'createdIso', 'cashierName', 'overrideReason', 'approvedByName',
+          'etaStatus', 'etaUuid', 'etaSubmissionId', 'etaLongId', 'etaSubmittedAt', 'etaResponseMessage',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
+        data.subtotal >= 0 && data.subtotal <= 10000000 &&
+        data.serviceFee >= 0 && data.serviceFee <= 1000000 &&
+        data.discount >= 0 && data.discount <= 10000000 &&
+        data.total >= 0 && data.total <= 10000000 &&
+        data.totalCost >= 0 && data.totalCost <= 10000000 &&
+        data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
+        data.paymentMethod in ['نقدي', 'تحويل بنكي', 'آجل'] &&
+        data.status in ['مكتملة', 'آجل', 'ملغاة'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidDateStr(data.invoiceDate) &&
+        data.get('customerId', '').size() <= 128 &&
+        data.get('shiftId', '').size() <= 128 &&
+        data.get('noShift', false) is bool &&
+        data.get('orderType', 'مباشر') in ['صالة', 'سفري', 'توصيل', 'مباشر'] &&
+        data.get('tableName', '').size() <= 60 &&
+        data.get('subtotalBeforeTax', 0) >= 0 && data.get('subtotalBeforeTax', 0) <= 10000000 &&
+        data.get('taxAmount', 0) >= 0 && data.get('taxAmount', 0) <= 10000000 &&
+        data.get('taxRate', 0) >= 0 && data.get('taxRate', 0) <= 50 &&
+        data.get('taxInclusive', false) is bool &&
+        data.get('deliveryFee', 0) >= 0 && data.get('deliveryFee', 0) <= 100000 &&
+        data.get('deliveryPlatformName', '').size() <= 40 &&
+        data.get('deliveryCommissionPercent', 0) >= 0 && data.get('deliveryCommissionPercent', 0) <= 100 && data.get('deliveryCommissionType', 'percent') in ['percent', 'fixed'] && data.get('deliveryCommissionFixedAmount', 0) >= 0 && data.get('deliveryCommissionFixedAmount', 0) <= 10000000 &&
+        data.get('deliveryCommissionAmount', 0) >= 0 && data.get('deliveryCommissionAmount', 0) <= 10000000 && data.get('platformCommissionSettled', 0) >= 0 && data.get('platformCommissionSettled', 0) <= 10000000 &&
+        data.get('currency', 'x').size() >= 1 && data.get('currency', 'x').size() <= 16 &&
+        data.get('market', 'OTHER') in ['EG', 'SA', 'OTHER'] &&
+        data.get('sellerName', '').size() <= 100 &&
+        data.get('sellerPhone', '').size() <= 30 &&
+        data.get('sellerAddress', '').size() <= 150 &&
+        data.get('sellerTaxNumber', '').size() <= 40 &&
+        data.get('createdIso', '').size() <= 40 &&
+        data.get('cashierName', '').size() <= 80 &&
+        data.get('overrideReason', '').size() <= 200 &&
+        data.get('approvedByName', '').size() <= 80 &&
+        data.get('etaStatus', 'pending') in ['pending', 'submitted', 'valid', 'invalid', 'rejected', 'error'] &&
+        data.get('etaUuid', '').size() <= 100 &&
+        data.get('etaSubmissionId', '').size() <= 100 &&
+        data.get('etaLongId', '').size() <= 150 &&
+        data.get('etaSubmittedAt', '').size() <= 40 &&
+        data.get('etaResponseMessage', '').size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseInvoice(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'invoiceNumber', 'supplierName', 'supplierPhone', 'items',
+          'total', 'paidAmount', 'paymentMethod', 'status', 'notes',
+          'invoiceDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'invoiceNumber', 'supplierId', 'supplierName', 'supplierPhone', 'items',
+          'total', 'paidAmount', 'paymentMethod', 'status', 'notes',
+          'invoiceDate', 'branchId', 'subtotalBeforeTax', 'taxAmount', 'taxRate', 'taxInclusive', 'currency', 'market',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128)) &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 100 &&
+        data.supplierPhone is string && data.supplierPhone.size() <= 30 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
+        data.total is number && data.total >= 0 && data.total <= 10000000 &&
+        data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
+        data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 30 &&
+        data.paymentMethod in ['نقدي', 'تحويل بنكي', 'آجل'] &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 20 &&
+        data.status in ['مكتملة', 'آجل', 'ملغاة'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidDateStr(data.invoiceDate) &&
+        (!('subtotalBeforeTax' in data) || (data.subtotalBeforeTax is number && data.subtotalBeforeTax >= 0 && data.subtotalBeforeTax <= 10000000)) &&
+        (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 10000000)) &&
+        (!('taxRate' in data) || (data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50)) &&
+        (!('taxInclusive' in data) || data.taxInclusive is bool) &&
+        (!('currency' in data) || (data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16)) &&
+        (!('market' in data) || (data.market is string && data.market in ['EG', 'SA', 'OTHER'])) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTreasuryTx(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'category', 'amount', 'description',
+          'referenceType', 'referenceId', 'txDate', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'type', 'category', 'amount', 'description',
+          'referenceType', 'referenceId', 'txDate', 'branchId', 'isDemo', 'shiftId', 'currency',
+          'paymentMethod', 'allocatedAmount', 'allocations', 'createdAtMs', 'createdAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 20 &&
+        data.type in ['وارد', 'منصرف'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.category in ['مبيعات', 'مشتريات', 'تحصيل آجل', 'سداد مورد', 'مصروف تشغيل', 'رأس مال', 'مسحوبات', 'استرداد'] &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+        data.referenceType is string && data.referenceType.size() >= 1 && data.referenceType.size() <= 20 &&
+        data.referenceType in ['sale', 'purchase', 'party', 'manual'] &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        isValidDateStr(data.txDate) &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        (!('shiftId' in data) || (data.shiftId is string && data.shiftId.size() <= 128)) &&
+        (!('currency' in data) || (data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16)) &&
+        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['نقدي', 'تحويل بنكي', 'آجل'])) &&
+        (!('allocatedAmount' in data) || (data.allocatedAmount is number && data.allocatedAmount >= 0 && data.allocatedAmount <= 10000000)) &&
+        (!('allocations' in data) || (data.allocations is list && data.allocations.size() <= 100)) &&
+        (!('createdAtMs' in data) || (data.createdAtMs is int && data.createdAtMs > 0)) &&
+        data.createdAt is timestamp;
+    }
+
+    // NOTE: do not re-add per-key isOptBool checks for the optional
+    // permission keys. With 45 permission keys they pushed staff
+    // create/update past Firestore's 1,000-expression evaluation limit,
+    // so every staff write was permission-denied even for the verified
+    // shop owner (reproduced in the emulator, 2026-12-23). hasOnly()
+    // still restricts the key set, the 7 legacy keys and
+    // maxDiscountPercent are type-checked, and the client resolves any
+    // non-boolean optional value fail-closed (pick() fallback false).
+    function isValidStaffPermissions(perms) {
+      return perms is map &&
+        perms.keys().hasAll([
+          'canEdit', 'canDelete', 'canCancelInvoices', 'canStocktake',
+          'canAccessTreasury', 'canViewReports', 'canManageSettings'
+        ]) &&
+        perms.keys().hasOnly([
+          'canEdit', 'canDelete', 'canCancelInvoices', 'canStocktake',
+          'canAccessTreasury', 'canViewReports', 'canManageSettings',
+          'canViewDashboard', 'canViewDashboardBalances',
+          'canViewSales', 'canEditSales', 'canExportSales', 'canViewTables',
+          'canViewTreasury', 'canEditTreasury', 'canExportTreasury',
+          'canViewCustomers', 'canEditCustomers', 'canExportCustomers',
+          'canViewSuppliers', 'canEditSuppliers', 'canExportSuppliers',
+          'canViewItems', 'canEditItems', 'canEditPrices', 'canViewCostProfit', 'canExportItems',
+          'canViewPurchases', 'canEditPurchases', 'canExportPurchases',
+          'canViewReportsSection', 'canExportReports',
+          'canViewAuditLog', 'canExportAuditLog',
+          'canBackupRestore', 'canManageStaff', 'canManageLicenses',
+          'canClosePeriod', 'canManageShifts', 'canChangeBusinessType', 'canPublishMenu',
+          'canViewAllBranches', 'canManageBranches', 'canViewOtherBranchesStock',
+          'maxDiscountPercent'
+        ]) &&
+        perms.canEdit is bool &&
+        perms.canDelete is bool &&
+        perms.canCancelInvoices is bool &&
+        perms.canStocktake is bool &&
+        perms.canAccessTreasury is bool &&
+        perms.canViewReports is bool &&
+        perms.canManageSettings is bool &&
+        (!('maxDiscountPercent' in perms) || (perms.maxDiscountPercent is number && perms.maxDiscountPercent >= 0 && perms.maxDiscountPercent <= 100));
+    }
+
+    function isValidStaffUser(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'role', 'pinHash', 'hasPin', 'active',
+          'isOwnerAdmin', 'permissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'role', 'pinHash', 'hasPin', 'active',
+          'isOwnerAdmin', 'assignedBranchId', 'permissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        (!('assignedBranchId' in data) || isValidId(data.assignedBranchId)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 30 &&
+        data.role in ['مدير', 'كاشير', 'أمين مخزن', 'محاسب', 'مخصص'] &&
+        data.pinHash is string && data.pinHash.size() <= 128 &&
+        data.hasPin is bool &&
+        data.active is bool &&
+        data.isOwnerAdmin is bool &&
+        isValidStaffPermissions(data.permissions) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'actorId', 'actorName', 'actorRole', 'action',
+          'entityType', 'entityId', 'entityLabel', 'details', 'eventDate', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'actorId', 'actorName', 'actorRole', 'action',
+          'entityType', 'entityId', 'entityLabel', 'details', 'eventDate', 'branchId', 'createdAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 30 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 40 &&
+        data.action in [
+          'تعديل', 'حذف', 'إلغاء', 'تسوية مخزون', 'إقفال فترة', 'فك إقفال فترة',
+          'إعادة ضبط المصنع', 'محاولة دخول خاطئة', 'بيانات تجريبية', 'إضافة دفعة', 'إتلاف مخزون',
+          'فتح وردية', 'إقفال وردية', 'استعادة نسخة احتياطية', 'تجاوز خصم/سعر', 'إدارة التراخيص'
+        ] &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 40 &&
+        data.entityType in [
+          'فاتورة مبيعات', 'فاتورة مشتريات', 'صنف', 'عميل/مورد', 'جرد ومخزون',
+          'إقفال فترة', 'النظام', 'مستخدم', 'وصفة', 'دفعة مخزون', 'وردية', 'طاولة/طلب', 'ترخيص/كود'
+        ] &&
+        data.entityId is string && data.entityId.size() <= 128 &&
+        data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 120 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 400 &&
+        isValidDateStr(data.eventDate) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClosingRecord(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'fromDate', 'toDate', 'salesCount', 'cancelledSalesCount',
+          'salesRevenue', 'salesCogs', 'grossProfit', 'operatingExpenses', 'netProfit',
+          'purchasesCount', 'purchasesTotal', 'treasuryIn', 'treasuryOut',
+          'carriedTreasuryBalance', 'openCreditSalesKept', 'openCreditPurchasesKept',
+          'purgedRecordsCount', 'freedBytes', 'purgeArchivedRecords', 'notes',
+          'closedByName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'fromDate', 'toDate', 'salesCount', 'cancelledSalesCount',
+          'salesRevenue', 'salesRevenueExclTax', 'salesTaxTotal', 'purchasesTaxTotal', 'vatPayable',
+          'salesCogs', 'grossProfit', 'operatingExpenses', 'netProfit',
+          'purchasesCount', 'purchasesTotal', 'treasuryIn', 'treasuryOut',
+          'carriedTreasuryBalance', 'openCreditSalesKept', 'openCreditPurchasesKept',
+          'purgedRecordsCount', 'freedBytes', 'purgeArchivedRecords', 'notes',
+          'closedByName', 'branchId', 'isUnlocked', 'unlockedByName', 'unlockedAt', 'createdAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        isValidOptionalBranchId(data) &&
+        isValidDateStr(data.fromDate) &&
+        isValidDateStr(data.toDate) &&
+        data.salesCount is int && data.salesCount >= 0 && data.salesCount <= 1000000 &&
+        data.cancelledSalesCount is int && data.cancelledSalesCount >= 0 && data.cancelledSalesCount <= 1000000 &&
+        data.salesRevenue is number && data.salesRevenue >= 0 && data.salesRevenue <= 1000000000 &&
+        (!('salesRevenueExclTax' in data) || (data.salesRevenueExclTax is number && data.salesRevenueExclTax >= 0 && data.salesRevenueExclTax <= 1000000000)) &&
+        (!('salesTaxTotal' in data) || (data.salesTaxTotal is number && data.salesTaxTotal >= 0 && data.salesTaxTotal <= 1000000000)) &&
+        (!('purchasesTaxTotal' in data) || (data.purchasesTaxTotal is number && data.purchasesTaxTotal >= 0 && data.purchasesTaxTotal <= 1000000000)) &&
+        (!('vatPayable' in data) || (data.vatPayable is number && data.vatPayable >= -1000000000 && data.vatPayable <= 1000000000)) &&
+        data.salesCogs is number && data.salesCogs >= 0 && data.salesCogs <= 1000000000 &&
+        data.grossProfit is number && data.grossProfit >= -1000000000 && data.grossProfit <= 1000000000 &&
+        data.operatingExpenses is number && data.operatingExpenses >= 0 && data.operatingExpenses <= 1000000000 &&
+        data.netProfit is number && data.netProfit >= -1000000000 && data.netProfit <= 1000000000 &&
+        data.purchasesCount is int && data.purchasesCount >= 0 && data.purchasesCount <= 1000000 &&
+        data.purchasesTotal is number && data.purchasesTotal >= 0 && data.purchasesTotal <= 1000000000 &&
+        data.treasuryIn is number && data.treasuryIn >= 0 && data.treasuryIn <= 1000000000 &&
+        data.treasuryOut is number && data.treasuryOut >= 0 && data.treasuryOut <= 1000000000 &&
+        data.carriedTreasuryBalance is number && data.carriedTreasuryBalance >= -1000000000 && data.carriedTreasuryBalance <= 1000000000 &&
+        data.openCreditSalesKept is int && data.openCreditSalesKept >= 0 && data.openCreditSalesKept <= 1000000 &&
+        data.openCreditPurchasesKept is int && data.openCreditPurchasesKept >= 0 && data.openCreditPurchasesKept <= 1000000 &&
+        data.purgedRecordsCount is int && data.purgedRecordsCount >= 0 && data.purgedRecordsCount <= 1000000 &&
+        data.freedBytes is int && data.freedBytes >= 0 && data.freedBytes <= 1000000000 &&
+        data.purgeArchivedRecords is bool &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.closedByName is string && data.closedByName.size() >= 1 && data.closedByName.size() <= 80 &&
+        (!('isUnlocked' in data) || data.isUnlocked is bool) &&
+        (!('unlockedByName' in data) || (data.unlockedByName is string && data.unlockedByName.size() <= 80)) &&
+        (!('unlockedAt' in data) || data.unlockedAt is timestamp) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDishRecipe(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'dishItemId', 'dishName', 'baseQty', 'ingredients', 'sizes', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'dishItemId', 'dishName', 'baseQty', 'ingredients', 'sizes', 'notes', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.dishItemId is string && isValidId(data.dishItemId) &&
+        data.dishName is string && data.dishName.size() >= 1 && data.dishName.size() <= 100 &&
+        data.baseQty is number && data.baseQty >= 0.001 && data.baseQty <= 10000 &&
+        data.ingredients is list && data.ingredients.size() <= 40 &&
+        (data.ingredients.size() == 0 || data.ingredients[0] is map) &&
+        data.sizes is list && data.sizes.size() <= 10 &&
+        (data.sizes.size() == 0 || data.sizes[0] is map) &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockBatch(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'itemId', 'itemName', 'unit', 'qtyInitial', 'qtyRemaining',
+          'unitCost', 'receivedDate', 'expiryDate', 'purchaseId', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'itemId', 'itemName', 'unit', 'qtyInitial', 'qtyRemaining',
+          'unitCost', 'receivedDate', 'expiryDate', 'purchaseId', 'notes', 'branchId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.itemId is string && isValidId(data.itemId) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+        isValidUnit(data.unit) &&
+        data.qtyInitial is number && data.qtyInitial >= 0 && data.qtyInitial <= 1000000 &&
+        data.qtyRemaining is number && data.qtyRemaining >= 0 && data.qtyRemaining <= 1000000 &&
+        data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000 &&
+        isValidDateStr(data.receivedDate) &&
+        isOptionalDateStr(data, 'expiryDate') &&
+        data.purchaseId is string && data.purchaseId.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'itemId', 'itemName', 'unit', 'kind', 'qtyDelta',
+          'unitCost', 'totalCost', 'batchId', 'referenceId', 'reason',
+          'movementDate', 'actorName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'itemId', 'itemName', 'unit', 'kind', 'qtyDelta',
+          'unitCost', 'totalCost', 'batchId', 'referenceId', 'reason',
+          'movementDate', 'actorName', 'branchId', 'createdAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.itemId is string && isValidId(data.itemId) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+        isValidUnit(data.unit) &&
+        data.kind is string && data.kind in ['شراء', 'بيع', 'استهلاك وصفة', 'إتلاف', 'تسوية', 'إلغاء بيع'] &&
+        data.qtyDelta is number && data.qtyDelta >= -1000000 && data.qtyDelta <= 1000000 &&
+        data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000 &&
+        data.totalCost is number && data.totalCost >= -100000000 && data.totalCost <= 100000000 &&
+        data.batchId is string && data.batchId.size() <= 128 &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.reason is string && data.reason.size() <= 300 &&
+        isValidDateStr(data.movementDate) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCashierShift(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'registerName', 'openedById', 'openedByName', 'openedAtIso',
+          'openingFloat', 'status', 'closedByName', 'closedAtIso', 'expectedCash',
+          'countedCash', 'variance', 'varianceReason', 'salesCount', 'cashSalesTotal',
+          'bankSalesTotal', 'creditSalesTotal', 'totalSales', 'totalTax', 'totalDiscounts',
+          'cashInOther', 'cashOutOther', 'shiftDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'registerName', 'openedById', 'openedByName', 'openedAtIso',
+          'openingFloat', 'status', 'closedByName', 'closedAtIso', 'expectedCash',
+          'countedCash', 'variance', 'varianceReason', 'salesCount', 'cashSalesTotal',
+          'bankSalesTotal', 'creditSalesTotal', 'totalSales', 'totalTax', 'totalDiscounts',
+          'cashInOther', 'cashOutOther', 'bankInOther', 'bankOutOther', 'expectedBank',
+          'shiftDate', 'branchId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.registerName is string && data.registerName.size() >= 1 && data.registerName.size() <= 60 &&
+        data.openedById is string && data.openedById.size() >= 1 && data.openedById.size() <= 128 &&
+        data.openedByName is string && data.openedByName.size() >= 1 && data.openedByName.size() <= 80 &&
+        data.openedAtIso is string && data.openedAtIso.size() >= 10 && data.openedAtIso.size() <= 40 &&
+        data.openingFloat is number && data.openingFloat >= 0 && data.openingFloat <= 10000000 &&
+        data.status is string && data.status in ['مفتوحة', 'مغلقة'] &&
+        data.closedByName is string && data.closedByName.size() <= 80 &&
+        data.closedAtIso is string && data.closedAtIso.size() <= 40 &&
+        data.expectedCash is number && data.expectedCash >= -100000000 && data.expectedCash <= 100000000 &&
+        data.countedCash is number && data.countedCash >= 0 && data.countedCash <= 100000000 &&
+        data.variance is number && data.variance >= -100000000 && data.variance <= 100000000 &&
+        data.varianceReason is string && data.varianceReason.size() <= 300 &&
+        data.salesCount is int && data.salesCount >= 0 && data.salesCount <= 1000000 &&
+        data.cashSalesTotal is number && data.cashSalesTotal >= 0 && data.cashSalesTotal <= 100000000 &&
+        data.bankSalesTotal is number && data.bankSalesTotal >= 0 && data.bankSalesTotal <= 100000000 &&
+        data.creditSalesTotal is number && data.creditSalesTotal >= 0 && data.creditSalesTotal <= 100000000 &&
+        data.totalSales is number && data.totalSales >= 0 && data.totalSales <= 100000000 &&
+        data.totalTax is number && data.totalTax >= 0 && data.totalTax <= 100000000 &&
+        data.totalDiscounts is number && data.totalDiscounts >= 0 && data.totalDiscounts <= 100000000 &&
+        data.cashInOther is number && data.cashInOther >= 0 && data.cashInOther <= 100000000 &&
+        data.cashOutOther is number && data.cashOutOther >= 0 && data.cashOutOther <= 100000000 &&
+        (!('bankInOther' in data) || (data.bankInOther is number && data.bankInOther >= 0 && data.bankInOther <= 100000000)) &&
+        (!('bankOutOther' in data) || (data.bankOutOther is number && data.bankOutOther >= 0 && data.bankOutOther <= 100000000)) &&
+        (!('expectedBank' in data) || (data.expectedBank is number && data.expectedBank >= -100000000 && data.expectedBank <= 100000000)) &&
+        isValidDateStr(data.shiftDate) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRestaurantTable(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'name', 'section', 'seats', 'status', 'activeOrderId', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'section', 'seats', 'status', 'activeOrderId', 'sortOrder', 'branchId', 'createdAt', 'updatedAt']) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        data.section is string && data.section.size() <= 40 &&
+        data.seats is int && data.seats >= 1 && data.seats <= 50 &&
+        data.status is string && data.status in ['فارغة', 'مشغولة', 'طلب جاهز', 'طلب الحساب'] &&
+        data.activeOrderId is string && data.activeOrderId.size() <= 128 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRestaurantOrder(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'orderNumber', 'orderType', 'tableId', 'tableName', 'status',
+          'kitchenStatus', 'lines', 'discount', 'serviceFee', 'deliveryFee',
+          'customerName', 'customerPhone', 'deliveryAddress', 'driverName',
+          'driverStatus', 'notes', 'openedAtIso', 'updatedAtIso', 'currentRound',
+          'saleId', 'shiftId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'orderNumber', 'orderType', 'tableId', 'tableName', 'status',
+          'kitchenStatus', 'lines', 'discount', 'serviceFee', 'deliveryFee',
+          'deliveryPlatformName', 'deliveryCommissionPercent', 'deliveryCommissionType', 'deliveryCommissionFixedAmount',
+          'customerName', 'customerPhone', 'deliveryAddress', 'driverName',
+          'driverStatus', 'notes', 'openedAtIso', 'updatedAtIso', 'currentRound',
+          'saleId', 'shiftId', 'branchId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 40 &&
+        data.orderType is string && data.orderType in ['صالة', 'سفري', 'توصيل', 'مباشر'] &&
+        data.tableId is string && data.tableId.size() <= 128 &&
+        data.tableName is string && data.tableName.size() <= 60 &&
+        data.status is string && data.status in ['مفتوح', 'معلق', 'مكتمل', 'ملغي'] &&
+        data.kitchenStatus is string && data.kitchenStatus in ['جديد', 'قيد التحضير', 'جاهز', 'تم التسليم'] &&
+        data.lines is list && data.lines.size() <= 50 &&
+        (data.lines.size() == 0 || data.lines[0] is map) &&
+        data.discount is number && data.discount >= 0 && data.discount <= 10000000 &&
+        data.serviceFee is number && data.serviceFee >= 0 && data.serviceFee <= 1000000 &&
+        data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000 &&
+        (!('deliveryPlatformName' in data) || (data.deliveryPlatformName is string && data.deliveryPlatformName.size() <= 40)) &&
+        (!('deliveryCommissionPercent' in data) || (data.deliveryCommissionPercent is number && data.deliveryCommissionPercent >= 0 && data.deliveryCommissionPercent <= 100)) && (!('deliveryCommissionType' in data) || data.deliveryCommissionType in ['percent', 'fixed']) && (!('deliveryCommissionFixedAmount' in data) || (data.deliveryCommissionFixedAmount is number && data.deliveryCommissionFixedAmount >= 0 && data.deliveryCommissionFixedAmount <= 10000000)) &&
+        data.customerName is string && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
+        data.driverName is string && data.driverName.size() <= 80 &&
+        data.driverStatus is string && data.driverStatus in ['', 'قيد التجهيز', 'مع السائق', 'تم التوصيل'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.openedAtIso is string && data.openedAtIso.size() >= 10 && data.openedAtIso.size() <= 40 &&
+        data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 40 &&
+        data.currentRound is int && data.currentRound >= 1 && data.currentRound <= 100 &&
+        data.saleId is string && data.saleId.size() <= 128 &&
+        data.shiftId is string && data.shiftId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryPlatformOrder(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'platformName', 'externalOrderNumber', 'subtotal',
+          'commissionPercent', 'commissionAmount', 'netAmount', 'orderDate',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'platformName', 'externalOrderNumber', 'subtotal',
+          'commissionPercent', 'commissionType', 'commissionFixedAmount', 'commissionAmount', 'netAmount', 'orderDate',
+          'status', 'settlementStatus', 'settledAt', 'notes', 'branchId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidOptionalBranchId(data) &&
+        data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 60 &&
+        data.externalOrderNumber is string && data.externalOrderNumber.size() >= 1 && data.externalOrderNumber.size() <= 60 &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000 &&
+        data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100 && (!('commissionType' in data) || data.commissionType in ['percent', 'fixed']) && (!('commissionFixedAmount' in data) || (data.commissionFixedAmount is number && data.commissionFixedAmount >= 0 && data.commissionFixedAmount <= 10000000)) &&
+        data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 10000000 &&
+        data.netAmount is number && data.netAmount >= -10000000 && data.netAmount <= 10000000 &&
+        isValidDateStr(data.orderDate) &&
+        data.status is string && data.status in ['مكتمل', 'ملغي'] &&
+        (!('settlementStatus' in data) || (data.settlementStatus is string && data.settlementStatus in ['غير مسوّى', 'مسوّى'])) &&
+        (!('settledAt' in data) || data.settledAt == '' || isValidDateStr(data.settledAt)) &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicMenu(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'shopName', 'currency', 'items', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'shopName', 'currency', 'items', 'updatedAtIso', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == shopId && isValidId(data.ownerId) &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 100 &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12 &&
+        data.items is list && data.items.size() <= 300 &&
+        (data.items.size() == 0 || data.items[0] is map) &&
+        (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // Public read-only QR menu (prices & names only, zero PII; single-doc lookup only, never listable)
+    match /publicMenus/{shopId} {
+      allow get: if isValidId(shopId);
+      allow list: if false;
+      allow create, update: if isValidId(shopId) &&
+        isVerifiedUser() &&
+        request.auth.uid == shopId &&
+        isShopMasterOwner(shopId) &&
+        isValidPublicMenu(incoming(), shopId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(shopId) &&
+        isVerifiedUser() &&
+        request.auth.uid == shopId &&
+        isShopMasterOwner(shopId);
+    }
+
+    // Top-level branch Google email lookup (keyed by lowercased email).
+    // Linked email can ONLY get its own doc; shop owner can list/get/create/update/delete its own links.
+    match /branchLinks/{emailKey} {
+      allow get: if isValidEmailDocId(emailKey) && isVerifiedUser() && (
+        (hasAuthEmail() && authEmailLower() == emailKey) ||
+        resource.data.ownerId == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidEmailDocId(emailKey) &&
+        isVerifiedUser() &&
+        isValidBranchLink(incoming(), emailKey) &&
+        isShopMasterOwner(incoming().shopId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidEmailDocId(emailKey) &&
+        isVerifiedUser() &&
+        existing().ownerId == request.auth.uid &&
+        isValidBranchLink(incoming(), emailKey) &&
+        isShopMasterOwner(incoming().shopId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().shopId == existing().shopId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidEmailDocId(emailKey) &&
+        isVerifiedUser() &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // Shop profile collection
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && canReadShopCatalog(shopId);
+      allow list: if isShopOwnerPath(shopId);
+      allow create: if isValidId(shopId) &&
+        isVerifiedUser() &&
+        request.auth.uid == shopId &&
+        isValidShopProfile(incoming(), shopId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isBranchCounterReservation(shopId) || (isValidId(shopId) &&
+        isVerifiedUser() &&
+        request.auth.uid == shopId &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        countersNeverDecrease() &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
+        incoming().updatedAt == request.time &&
+        (
+          // Owner replacing his own profile with a fully valid document
+          // (self-healing legacy fields/values during an invoice save).
+          isValidShopProfile(incoming(), shopId) ||
+          // Legacy shop docs may carry fields/values today's profile
+          // validator rejects; a counter-only bump (every invoice save)
+          // must still land, or saving fails for the owner himself. Only
+          // the counter actually changed is validated: an unchanged
+          // legacy other-counter must not block the bump.
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['nextSaleSeq', 'nextPurchaseSeq', 'updatedAt']) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['nextSaleSeq']) ||
+              (incoming().nextSaleSeq is int && incoming().nextSaleSeq >= 1 && incoming().nextSaleSeq <= 10000000)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['nextPurchaseSeq']) ||
+              (incoming().nextPurchaseSeq is int && incoming().nextPurchaseSeq >= 1 && incoming().nextPurchaseSeq <= 10000000))
+          ) ||
+          (isValidShopProfile(incoming(), shopId) && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName', 'currency', 'phone', 'address', 'idleLockMinutes',
+            'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate', 'taxInclusive',
+            'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
+            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+            'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
+            'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
+            'etaIssuerStreet', 'etaIssuerBuildingNumber', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName', 'currency', 'phone', 'address', 'idleLockMinutes',
+            'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate', 'taxInclusive',
+            'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
+            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+            'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
+            'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
+            'etaIssuerStreet', 'etaIssuerBuildingNumber',
+            'nextSaleSeq', 'nextPurchaseSeq', 'updatedAt'
+          ]) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['nextSaleSeq', 'updatedAt']) &&
+            incoming().nextSaleSeq == existing().nextSaleSeq + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['nextPurchaseSeq', 'updatedAt']) &&
+            incoming().nextPurchaseSeq == existing().nextPurchaseSeq + 1) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['nextSaleSeq', 'nextPurchaseSeq', 'onboardingCompleted', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['nextSaleSeq', 'nextPurchaseSeq', 'updatedAt'])
+        ))));
+      allow delete: if false;
+
+      // Full branch records (owner-only: holds linkedEmail, phone, address PII)
+      match /branches/{branchId} {
+        allow get: if isValidId(shopId) && isValidId(branchId) && isShopOwnerPath(shopId);
+        allow list: if isShopOwnerPath(shopId);
+        allow create: if isValidId(shopId) && isValidId(branchId) &&
+          isVerifiedUser() &&
+          isValidBranch(incoming(), shopId) &&
+          isShopMasterOwner(shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(shopId) && isValidId(branchId) &&
+          isVerifiedUser() &&
+          isValidBranch(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().isMain == existing().isMain &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'address', 'phone', 'linkedEmail', 'active', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // PII-isolated branch directory readable by owner and linked branch devices
+      match /branchDirectory/{branchId} {
+        allow get: if isValidId(shopId) && isValidId(branchId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create, update: if isValidId(shopId) && isValidId(branchId) &&
+          isVerifiedUser() &&
+          isValidBranchDirectoryEntry(incoming(), shopId) &&
+          isShopMasterOwner(shopId) &&
+          incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      // Cross-branch stock quantities (zero prices, costs, sales, or PII)
+      match /branchStock/{stockDocId} {
+        allow get: if isValidId(stockDocId) && isValidId(shopId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create: if isValidId(shopId) && isValidId(stockDocId) &&
+          isVerifiedUser() &&
+          isValidBranchStockEntry(incoming(), shopId) &&
+          stockDocId == incoming().branchId + '__' + incoming().itemId &&
+          isOwnerOrBranchWrite(shopId, incoming()) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(shopId) && isValidId(stockDocId) &&
+          isVerifiedUser() &&
+          incoming().updatedAt == request.time &&
+          (
+            // Owner replacing with a fully valid entry repairs legacy
+            // ownerId/branch/item fields that blocked every invoice save.
+            (
+              request.auth.uid == shopId &&
+              isValidBranchStockEntry(incoming(), shopId) &&
+              stockDocId == incoming().branchId + '__' + incoming().itemId
+            ) ||
+            (
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().branchId == existing().branchId &&
+          incoming().itemId == existing().itemId &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (
+            isValidBranchStockEntry(incoming(), shopId) ||
+            // Legacy entry with extra/invalid unchanged fields: allow
+            // touching only the known stock fields with valid values.
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'ownerId', 'branchId', 'itemId', 'itemName', 'unit', 'stockQty', 'minStock', 'updatedAt'
+              ]) &&
+              incoming().itemName is string && incoming().itemName.size() >= 1 && incoming().itemName.size() <= 100 &&
+              isValidUnit(incoming().unit) &&
+              incoming().stockQty is number && incoming().stockQty >= 0 && incoming().stockQty <= 1000000 &&
+              incoming().minStock is number && incoming().minStock >= 0 && incoming().minStock <= 100000
+            )
+          ))
+          );
+        allow delete: if isValidId(shopId) && isValidId(stockDocId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Catalog items & inventory (unified read-only catalog for linked branches)
+      match /items/{itemId} {
+        allow get: if isValidId(shopId) && isValidId(itemId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create: if isValidId(shopId) && isValidId(itemId) &&
+          isVerifiedUser() &&
+          isValidFishItem(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId);
+        allow update: if isValidId(shopId) && isValidId(itemId) &&
+          isVerifiedUser() &&
+          request.auth.uid == shopId &&
+          incoming().ownerId == request.auth.uid &&
+          (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId) &&
+          (
+            // Owner replacing his own item with a fully valid document
+            // (self-healing legacy unit/fields during an invoice save).
+            isValidFishItem(incoming(), shopId) ||
+            // Legacy item with fields/values today's validator rejects:
+            // stock-only writes (every invoice save) must still land.
+            // Only changed fields are validated; unchanged legacy values
+            // must not block the stock write.
+            (
+              (!('ownerId' in existing()) || existing().ownerId == request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'stockQty', 'buyPrice', 'openingStock', 'updatedAt'
+              ]) &&
+              incoming().stockQty is number && incoming().stockQty >= 0 && incoming().stockQty <= 1000000 &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['buyPrice']) ||
+                (incoming().buyPrice is number && incoming().buyPrice >= 0 && incoming().buyPrice <= 1000000)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['openingStock']) ||
+                (incoming().openingStock is number && incoming().openingStock >= 0 && incoming().openingStock <= 1000000))
+            ) ||
+            (isValidFishItem(incoming(), shopId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'unit', 'buyPrice', 'sellPrice', 'openingStock',
+              'stockQty', 'minStock', 'imageUrl', 'barcode', 'active', 'isDemo', 'itemKind',
+              'taxExempt', 'showInMenu', 'businessType', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['imageUrl', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['openingStock', 'stockQty', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['buyPrice', 'stockQty', 'updatedAt'])
+          )));
+        allow delete: if isValidId(shopId) && isValidId(itemId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Customer and supplier accounts (read-only for linked branches)
+      match /parties/{partyId} {
+        allow get: if isValidId(shopId) && isValidId(partyId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create: if isValidId(shopId) && isValidId(partyId) &&
+          isVerifiedUser() &&
+          isValidPartyAccount(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId);
+        allow update: if isValidId(shopId) && isValidId(partyId) &&
+          isVerifiedUser() &&
+          isValidPartyAccount(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'type', 'accountType', 'openingBalance', 'notes', 'updatedAt']);
+        allow delete: if isValidId(shopId) && isValidId(partyId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Inventory stocktake audit records (append-only, branch-isolated)
+      match /stocktakes/{stocktakeId} {
+        allow get: if isValidId(shopId) && isValidId(stocktakeId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(stocktakeId) &&
+          isVerifiedUser() &&
+          isValidStocktakeRecord(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if false;
+        allow delete: if isValidId(shopId) && isValidId(stocktakeId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Sales invoices (branch-isolated)
+      match /sales/{saleId} {
+        allow get: if isValidId(shopId) && isValidId(saleId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(saleId) &&
+          isVerifiedUser() &&
+          isValidSaleInvoice(incoming(), shopId) &&
+          incoming().status != 'ملغاة' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          shiftOpenAtWrite(shopId, incoming()) &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(saleId) &&
+          isVerifiedUser() &&
+          isValidSaleInvoice(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          (
+            (existing().status == 'آجل' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'platformCommissionSettled', 'updatedAt'])) ||
+            (existing().status != 'ملغاة' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'items',
+              'subtotal', 'serviceFee', 'discount', 'total', 'totalCost', 'paidAmount',
+              'paymentMethod', 'status', 'notes', 'invoiceDate', 'subtotalBeforeTax',
+              'taxAmount', 'taxRate', 'taxInclusive', 'deliveryFee',
+              'deliveryPlatformName', 'deliveryCommissionPercent', 'deliveryCommissionType', 'deliveryCommissionFixedAmount', 'deliveryCommissionAmount',
+              'cashierName', 'overrideReason', 'approvedByName', 'updatedAt'
+            ])) ||
+            (existing().status != 'ملغاة' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly([
+              'etaStatus', 'etaUuid', 'etaSubmissionId', 'etaLongId', 'etaSubmittedAt', 'etaResponseMessage', 'updatedAt'
+            ])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+                'currency', 'market', 'sellerName', 'sellerPhone', 'sellerAddress', 'sellerTaxNumber', 'updatedAt'
+              ]) &&
+              incoming().diff(existing()).affectedKeys().hasAny([
+                'currency', 'sellerName', 'sellerPhone', 'sellerAddress', 'sellerTaxNumber'
+              ]) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['currency']) || (!('currency' in existing()) && 'currency' in incoming())) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['market']) || !('market' in existing())) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['sellerName']) || !('sellerName' in existing())) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['sellerPhone']) || !('sellerPhone' in existing())) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['sellerAddress']) || !('sellerAddress' in existing())) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['sellerTaxNumber']) || ((!('sellerTaxNumber' in existing()) || existing().sellerTaxNumber == '') && 'sellerTaxNumber' in incoming() && incoming().sellerTaxNumber.size() >= 1)))
+          );
+        allow delete: if isValidId(shopId) && isValidId(saleId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Purchase invoices (branch-isolated)
+      match /purchases/{purchaseId} {
+        allow get: if isValidId(shopId) && isValidId(purchaseId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(purchaseId) &&
+          isVerifiedUser() &&
+          isValidPurchaseInvoice(incoming(), shopId) &&
+          incoming().status != 'ملغاة' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(purchaseId) &&
+          isVerifiedUser() &&
+          isValidPurchaseInvoice(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          (
+            (existing().status == 'آجل' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'updatedAt'])) ||
+            (existing().status != 'ملغاة' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'invoiceNumber', 'supplierId', 'supplierName', 'supplierPhone', 'items',
+              'total', 'paidAmount', 'paymentMethod', 'status', 'notes',
+              'invoiceDate', 'subtotalBeforeTax', 'taxAmount', 'taxRate', 'taxInclusive', 'updatedAt'
+            ])) ||
+            (!('currency' in existing()) &&
+              'currency' in incoming() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'market', 'updatedAt']) &&
+              incoming().diff(existing()).affectedKeys().hasAny(['currency']) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['market']) || !('market' in existing())))
+          );
+        allow delete: if isValidId(shopId) && isValidId(purchaseId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Treasury cashbox ledger (append-only, branch-isolated)
+      match /treasury/{txId} {
+        allow get: if isValidId(shopId) && isValidId(txId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(txId) &&
+          isVerifiedUser() &&
+          isValidTreasuryTx(incoming(), shopId) &&
+          (incoming().createdAt == request.time ||
+            ('createdAtMs' in incoming() && incoming().createdAt <= request.time)) &&
+          isOwnerOrBranchWrite(shopId, incoming()) &&
+          (
+            incoming().referenceType == 'manual' ||
+            (incoming().referenceType == 'sale' && isValidId(incoming().referenceId) && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().referenceId))) ||
+            (incoming().referenceType == 'purchase' && isValidId(incoming().referenceId) && existsAfter(/databases/$(database)/documents/shops/$(shopId)/purchases/$(incoming().referenceId))) ||
+            (incoming().referenceType == 'party' && isValidId(incoming().referenceId) && existsAfter(/databases/$(database)/documents/shops/$(shopId)/parties/$(incoming().referenceId)))
+          );
+        allow update: if isValidId(shopId) && isValidId(txId) &&
+          isVerifiedUser() &&
+          isValidTreasuryTx(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          isShopMasterOwner(shopId) &&
+          !('currency' in existing()) &&
+          'currency' in incoming() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['currency']);
+        allow delete: if isValidId(shopId) && isValidId(txId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Staff operator accounts and permissions (read-only for linked branches for PIN login)
+      match /staff/{staffId} {
+        allow get: if isValidId(shopId) && isValidId(staffId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create: if isValidId(shopId) && isValidId(staffId) &&
+          isVerifiedUser() &&
+          isValidStaffUser(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId);
+        allow update: if isValidId(shopId) && isValidId(staffId) &&
+          isVerifiedUser() &&
+          isValidStaffUser(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'role', 'pinHash', 'hasPin', 'active', 'isOwnerAdmin', 'assignedBranchId', 'permissions', 'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(staffId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // User edits, deletions, and audit trail (append-only, branch-isolated)
+      match /auditLogs/{logId} {
+        allow get: if isValidId(shopId) && isValidId(logId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(logId) &&
+          isVerifiedUser() &&
+          isValidAuditLog(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if false;
+        allow delete: if isValidId(shopId) && isValidId(logId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Period closing history records (owner-only unlock transition)
+      match /closings/{closingId} {
+        allow get: if isValidId(shopId) && isValidId(closingId) && isShopOwnerPath(shopId);
+        allow list: if isShopOwnerPath(shopId);
+        allow create: if isValidId(shopId) && isValidId(closingId) &&
+          isVerifiedUser() &&
+          isValidClosingRecord(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          isShopMasterOwner(shopId);
+        allow update: if isValidId(shopId) && isValidId(closingId) &&
+          isVerifiedUser() &&
+          isValidClosingRecord(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          isShopMasterOwner(shopId) &&
+          (!('isUnlocked' in existing()) || existing().isUnlocked == false) &&
+          incoming().isUnlocked == true &&
+          incoming().unlockedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isUnlocked', 'unlockedByName', 'unlockedAt']);
+        allow delete: if isValidId(shopId) && isValidId(closingId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 1: Dish recipes (read-only for linked branches)
+      match /recipes/{recipeId} {
+        allow get: if isValidId(shopId) && isValidId(recipeId) && canReadShopCatalog(shopId);
+        allow list: if canReadShopCatalog(shopId);
+        allow create: if isValidId(shopId) && isValidId(recipeId) &&
+          isVerifiedUser() &&
+          isValidDishRecipe(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId);
+        allow update: if isValidId(shopId) && isValidId(recipeId) &&
+          isVerifiedUser() &&
+          isValidDishRecipe(incoming(), shopId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isShopMasterOwner(shopId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dishItemId', 'dishName', 'baseQty', 'ingredients', 'sizes', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(recipeId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 2: Stock batches (FEFO, branch-isolated)
+      match /batches/{batchId} {
+        allow get: if isValidId(shopId) && isValidId(batchId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(batchId) &&
+          isVerifiedUser() &&
+          isValidStockBatch(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(batchId) &&
+          isVerifiedUser() &&
+          isValidStockBatch(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['qtyRemaining', 'expiryDate', 'notes', 'updatedAt']);
+        allow delete: if isValidId(shopId) && isValidId(batchId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 2: Stock movements ledger (append-only, branch-isolated)
+      match /stockMovements/{movementId} {
+        allow get: if isValidId(shopId) && isValidId(movementId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(movementId) &&
+          isVerifiedUser() &&
+          isValidStockMovement(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if false;
+        allow delete: if isValidId(shopId) && isValidId(movementId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 3: Cashier shifts (branch-isolated)
+      match /shifts/{shiftId} {
+        allow get: if isValidId(shopId) && isValidId(shiftId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(shiftId) &&
+          isVerifiedUser() &&
+          isValidCashierShift(incoming(), shopId) &&
+          incoming().status == 'مفتوحة' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(shiftId) &&
+          isVerifiedUser() &&
+          isValidCashierShift(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          existing().status == 'مفتوحة' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'closedByName', 'closedAtIso', 'expectedCash', 'countedCash',
+            'variance', 'varianceReason', 'salesCount', 'cashSalesTotal', 'bankSalesTotal',
+            'creditSalesTotal', 'totalSales', 'totalTax', 'totalDiscounts',
+            'cashInOther', 'cashOutOther', 'bankInOther', 'bankOutOther', 'expectedBank',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(shiftId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 4: Hall tables (branch-isolated)
+      match /tables/{tableId} {
+        allow get: if isValidId(shopId) && isValidId(tableId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(tableId) &&
+          isVerifiedUser() &&
+          isValidRestaurantTable(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(tableId) &&
+          isVerifiedUser() &&
+          isValidRestaurantTable(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'section', 'seats', 'status', 'activeOrderId', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(tableId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 4 & 5: Active/past orders (live synced with KDS, branch-isolated)
+      match /orders/{orderId} {
+        allow get: if isValidId(shopId) && isValidId(orderId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(orderId) &&
+          isVerifiedUser() &&
+          isValidRestaurantOrder(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(orderId) &&
+          isVerifiedUser() &&
+          isValidRestaurantOrder(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'orderType', 'tableId', 'tableName', 'status', 'kitchenStatus', 'lines',
+            'discount', 'serviceFee', 'deliveryFee',
+            'deliveryPlatformName', 'deliveryCommissionPercent', 'deliveryCommissionType', 'deliveryCommissionFixedAmount',
+            'customerName', 'customerPhone',
+            'deliveryAddress', 'driverName', 'driverStatus', 'notes', 'updatedAtIso',
+            'currentRound', 'saleId', 'shiftId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(orderId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Restaurant Phase 7: Manual delivery platform orders (branch-isolated)
+      match /deliveryOrders/{deliveryId} {
+        allow get: if isValidId(shopId) && isValidId(deliveryId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(deliveryId) &&
+          isVerifiedUser() &&
+          isValidDeliveryPlatformOrder(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(deliveryId) &&
+          isVerifiedUser() &&
+          isValidDeliveryPlatformOrder(incoming(), shopId) &&
+          existing().ownerId == shopId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, existing()) &&
+          (!('branchId' in existing()) || incoming().branchId == existing().branchId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'platformName', 'externalOrderNumber', 'subtotal', 'commissionPercent',
+            'commissionAmount', 'netAmount', 'orderDate', 'status', 'settlementStatus', 'settledAt', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(shopId) && isValidId(deliveryId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Create-only custom invoice-number reservations. The doc id encodes
+      // (kind, normalized number); a second invoice with the same custom
+      // number tries to update this doc and its whole batch is denied, so
+      // duplicates cannot land silently from another branch/device/offline
+      // queue. Numbers are never released for reuse.
+      match /invoiceNumbers/{reservationId} {
+        allow get: if isValidId(shopId) && canReadShopCatalog(shopId);
+        allow list: if isShopOwnerPath(shopId);
+        allow create: if isValidId(shopId) &&
+          isVerifiedUser() &&
+          isValidInvoiceNumberReservation(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update, delete: if false;
+      }
+    }
+  }
+}

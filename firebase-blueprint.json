@@ -1,0 +1,1395 @@
+{
+  "entities": {
+    "ShopProfile": {
+      "title": "ShopProfile",
+      "description": "Restaurant or shop profile, activity type, currency, invoice counters, and owner configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150
+        },
+        "nextSaleSeq": {
+          "type": "integer"
+        },
+        "nextPurchaseSeq": {
+          "type": "integer"
+        },
+        "idleLockMinutes": {
+          "type": "integer"
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
+        "market": {
+          "type": "string",
+          "enum": ["EG", "SA", "OTHER"]
+        },
+        "businessType": {
+          "type": "string",
+          "enum": ["seafood", "meat", "poultry", "grills", "general", "cafe"],
+          "description": "Optional restaurant/shop activity type; omitted on legacy shops which default to seafood."
+        },
+        "taxEnabled": {
+          "type": "boolean"
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "taxInclusive": {
+          "type": "boolean"
+        },
+        "taxRegistrationNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "marketTaxNumbers": {
+          "type": "object",
+          "description": "Saved VAT registration numbers keyed by market code (EG, SA, OTHER), each up to 40 chars."
+        },
+        "foodCostAlertPercent": {
+          "type": "number"
+        },
+        "foodCostMethod": {
+          "type": "string",
+          "enum": ["lastPurchase", "weightedAvg"]
+        },
+        "requireOpenShift": {
+          "type": "boolean"
+        },
+        "maxDiscountWithoutPin": {
+          "type": "number"
+        },
+        "printPaperSize": {
+          "type": "string",
+          "enum": ["80mm", "58mm", "a4"]
+        },
+        "showKitchenPreview": {
+          "type": "boolean"
+        },
+        "etaEnabled": {
+          "type": "boolean"
+        },
+        "etaEnvironment": {
+          "type": "string",
+          "enum": ["preprod", "prod"]
+        },
+        "etaActivityCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "etaBranchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "etaDocumentTypeVersion": {
+          "type": "string",
+          "enum": ["0.9", "1.0"]
+        },
+        "etaDefaultItemType": {
+          "type": "string",
+          "enum": ["EGS", "GS1"]
+        },
+        "etaDefaultItemCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "etaIssuerGovernorate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "etaIssuerRegionCity": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "etaIssuerStreet": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "etaIssuerBuildingNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "shopName",
+        "currency",
+        "nextSaleSeq",
+        "nextPurchaseSeq",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FishItem": {
+      "title": "FishItem",
+      "description": "Catalog menu or store item with prices, opening stock, and current inventory.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Item category matching the shop activity or a custom category name."
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "كجم",
+            "جم",
+            "لتر",
+            "مل",
+            "صندوق",
+            "قطعة",
+            "وجبة"
+          ]
+        },
+        "buyPrice": {
+          "type": "number"
+        },
+        "sellPrice": {
+          "type": "number"
+        },
+        "openingStock": {
+          "type": "number"
+        },
+        "stockQty": {
+          "type": "number"
+        },
+        "minStock": {
+          "type": "number"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45000
+        },
+        "barcode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "itemKind": {
+          "type": "string",
+          "enum": ["عادي", "طبق بيع", "خام ومخزون"]
+        },
+        "taxExempt": {
+          "type": "boolean"
+        },
+        "businessType": {
+          "type": "string",
+          "enum": ["seafood", "meat", "poultry", "grills", "general", "cafe"],
+          "description": "Optional activity tag used when filtering items by the current business type."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "unit",
+        "buyPrice",
+        "sellPrice",
+        "stockQty",
+        "minStock",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyAccount": {
+      "title": "PartyAccount",
+      "description": "Customer or supplier account with cash/credit classification and opening balance.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "عميل",
+            "مورد",
+            "عميل ومورد"
+          ]
+        },
+        "accountType": {
+          "type": "string",
+          "enum": [
+            "نقدي",
+            "آجل",
+            "مختلط"
+          ]
+        },
+        "openingBalance": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "phone",
+        "type",
+        "accountType",
+        "openingBalance",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StocktakeRecord": {
+      "title": "StocktakeRecord",
+      "description": "Audit log of inventory stocktakes and opening stock snapshots.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stocktakeDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "جرد دوري",
+            "رصيد أول المدة"
+          ]
+        },
+        "items": {
+          "type": "array"
+        },
+        "totalDiffValue": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "stocktakeDate",
+        "type",
+        "items",
+        "totalDiffValue",
+        "notes",
+        "createdAt"
+      ]
+    },
+    "SaleInvoice": {
+      "title": "SaleInvoice",
+      "description": "Customer sales invoice with bounded line items and payment tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "items": {
+          "type": "array"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "serviceFee": {
+          "type": "number"
+        },
+        "discount": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "totalCost": {
+          "type": "number"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": [
+            "نقدي",
+            "تحويل بنكي",
+            "آجل"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "مكتملة",
+            "آجل",
+            "ملغاة"
+          ]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "invoiceDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "shiftId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "orderType": {
+          "type": "string",
+          "enum": ["صالة", "سفري", "توصيل", "مباشر"]
+        },
+        "tableName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "subtotalBeforeTax": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "taxInclusive": { "type": "boolean" },
+        "deliveryFee": { "type": "number" },
+        "deliveryPlatformName": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "deliveryCommissionPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "deliveryCommissionType": { "type": "string", "enum": ["percent", "fixed"] },
+        "deliveryCommissionFixedAmount": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "deliveryCommissionAmount": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "platformCommissionSettled": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "market": { "type": "string", "enum": ["EG", "SA", "OTHER"] },
+        "sellerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "sellerPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "sellerAddress": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "sellerTaxNumber": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "createdIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "cashierName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "overrideReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "approvedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "etaStatus": {
+          "type": "string",
+          "enum": ["pending", "submitted", "valid", "invalid", "rejected", "error"]
+        },
+        "etaUuid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "etaSubmissionId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "etaLongId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150
+        },
+        "etaSubmittedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "etaResponseMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "invoiceNumber",
+        "customerName",
+        "customerPhone",
+        "items",
+        "subtotal",
+        "serviceFee",
+        "discount",
+        "total",
+        "totalCost",
+        "paidAmount",
+        "paymentMethod",
+        "status",
+        "notes",
+        "invoiceDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PurchaseInvoice": {
+      "title": "PurchaseInvoice",
+      "description": "Supplier fish purchase invoice updating stock and treasury.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "supplierId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "supplierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "supplierPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "items": {
+          "type": "array"
+        },
+        "total": {
+          "type": "number"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": [
+            "نقدي",
+            "تحويل بنكي",
+            "آجل"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "مكتملة",
+            "آجل",
+            "ملغاة"
+          ]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "invoiceDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "subtotalBeforeTax": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "market": { "type": "string", "enum": ["EG", "SA", "OTHER"] },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "invoiceNumber",
+        "supplierName",
+        "supplierPhone",
+        "items",
+        "total",
+        "paidAmount",
+        "paymentMethod",
+        "status",
+        "notes",
+        "invoiceDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TreasuryTransaction": {
+      "title": "TreasuryTransaction",
+      "description": "Immutable cashbox and treasury inflow/outflow ledger record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "وارد",
+            "منصرف"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "مبيعات",
+            "مشتريات",
+            "تحصيل آجل",
+            "سداد مورد",
+            "مصروف تشغيل",
+            "رأس مال",
+            "مسحوبات",
+            "استرداد"
+          ]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "referenceType": {
+          "type": "string",
+          "enum": [
+            "sale",
+            "purchase",
+            "party",
+            "manual"
+          ]
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "txDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "isDemo": { "type": "boolean" },
+        "shiftId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "category",
+        "amount",
+        "description",
+        "referenceType",
+        "referenceId",
+        "txDate",
+        "createdAt"
+      ]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Shop operator user with role, optional hashed PIN, and granular feature permissions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "مدير",
+            "كاشير",
+            "أمين مخزن",
+            "محاسب",
+            "مخصص"
+          ]
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "hasPin": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "isOwnerAdmin": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "canEdit": { "type": "boolean" },
+            "canDelete": { "type": "boolean" },
+            "canCancelInvoices": { "type": "boolean" },
+            "canStocktake": { "type": "boolean" },
+            "canAccessTreasury": { "type": "boolean" },
+            "canViewReports": { "type": "boolean" },
+            "canManageSettings": { "type": "boolean" },
+            "canViewDashboard": { "type": "boolean" },
+            "canViewDashboardBalances": { "type": "boolean" },
+            "canViewSales": { "type": "boolean" },
+            "canEditSales": { "type": "boolean" },
+            "canExportSales": { "type": "boolean" },
+            "canViewTables": { "type": "boolean" },
+            "canViewTreasury": { "type": "boolean" },
+            "canEditTreasury": { "type": "boolean" },
+            "canExportTreasury": { "type": "boolean" },
+            "canViewCustomers": { "type": "boolean" },
+            "canEditCustomers": { "type": "boolean" },
+            "canExportCustomers": { "type": "boolean" },
+            "canViewSuppliers": { "type": "boolean" },
+            "canEditSuppliers": { "type": "boolean" },
+            "canExportSuppliers": { "type": "boolean" },
+            "canViewItems": { "type": "boolean" },
+            "canEditItems": { "type": "boolean" },
+            "canEditPrices": { "type": "boolean" },
+            "canViewCostProfit": { "type": "boolean" },
+            "canExportItems": { "type": "boolean" },
+            "canViewPurchases": { "type": "boolean" },
+            "canEditPurchases": { "type": "boolean" },
+            "canExportPurchases": { "type": "boolean" },
+            "canViewReportsSection": { "type": "boolean" },
+            "canExportReports": { "type": "boolean" },
+            "canViewAuditLog": { "type": "boolean" },
+            "canExportAuditLog": { "type": "boolean" },
+            "canBackupRestore": { "type": "boolean" },
+            "canManageStaff": { "type": "boolean" },
+            "canManageLicenses": { "type": "boolean" },
+            "canClosePeriod": { "type": "boolean" },
+            "canManageShifts": { "type": "boolean" },
+            "canChangeBusinessType": { "type": "boolean" },
+            "canPublishMenu": { "type": "boolean" },
+            "maxDiscountPercent": { "type": "number" }
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "role",
+        "pinHash",
+        "hasPin",
+        "active",
+        "isOwnerAdmin",
+        "permissions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable audit record tracking edits, deletions, invoice cancellations, stock adjustments, and resets by user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "actorRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "تعديل",
+            "حذف",
+            "إلغاء",
+            "تسوية مخزون",
+            "إقفال فترة",
+            "فك إقفال فترة",
+            "إعادة ضبط المصنع",
+            "محاولة دخول خاطئة",
+            "بيانات تجريبية",
+            "إضافة دفعة",
+            "إتلاف مخزون",
+            "فتح وردية",
+            "إقفال وردية",
+            "استعادة نسخة احتياطية",
+            "تجاوز خصم/سعر",
+            "إدارة التراخيص"
+          ]
+        },
+        "entityType": {
+          "type": "string",
+          "enum": [
+            "فاتورة مبيعات",
+            "فاتورة مشتريات",
+            "صنف",
+            "عميل/مورد",
+            "جرد ومخزون",
+            "إقفال فترة",
+            "النظام",
+            "مستخدم",
+            "وصفة",
+            "دفعة مخزون",
+            "وردية",
+            "طاولة/طلب",
+            "ترخيص/كود"
+          ]
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "entityLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "eventDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "actorId",
+        "actorName",
+        "actorRole",
+        "action",
+        "entityType",
+        "entityId",
+        "entityLabel",
+        "details",
+        "eventDate",
+        "createdAt"
+      ]
+    },
+    "ClosingRecord": {
+      "title": "ClosingRecord",
+      "description": "Period financial closing summary and optional archived storage cleanup snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "toDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "salesCount": { "type": "integer" },
+        "cancelledSalesCount": { "type": "integer" },
+        "salesRevenue": { "type": "number" },
+        "salesRevenueExclTax": { "type": "number" },
+        "salesTaxTotal": { "type": "number" },
+        "purchasesTaxTotal": { "type": "number" },
+        "vatPayable": { "type": "number" },
+        "salesCogs": { "type": "number" },
+        "grossProfit": { "type": "number" },
+        "operatingExpenses": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "purchasesCount": { "type": "integer" },
+        "purchasesTotal": { "type": "number" },
+        "treasuryIn": { "type": "number" },
+        "treasuryOut": { "type": "number" },
+        "carriedTreasuryBalance": { "type": "number" },
+        "openCreditSalesKept": { "type": "integer" },
+        "openCreditPurchasesKept": { "type": "integer" },
+        "purgedRecordsCount": { "type": "integer" },
+        "freedBytes": { "type": "integer" },
+        "purgeArchivedRecords": { "type": "boolean" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "closedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isUnlocked": { "type": "boolean" },
+        "unlockedByName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "unlockedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "fromDate",
+        "toDate",
+        "salesCount",
+        "cancelledSalesCount",
+        "salesRevenue",
+        "salesCogs",
+        "grossProfit",
+        "operatingExpenses",
+        "netProfit",
+        "purchasesCount",
+        "purchasesTotal",
+        "treasuryIn",
+        "treasuryOut",
+        "carriedTreasuryBalance",
+        "openCreditSalesKept",
+        "openCreditPurchasesKept",
+        "purgedRecordsCount",
+        "freedBytes",
+        "purgeArchivedRecords",
+        "notes",
+        "closedByName",
+        "createdAt"
+      ]
+    },
+    "DishRecipe": {
+      "title": "DishRecipe",
+      "description": "Dish recipe mapping a menu item to inventory ingredients, waste %, and size variants.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dishItemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dishName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "baseQty": { "type": "number" },
+        "ingredients": { "type": "array" },
+        "sizes": { "type": "array" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dishItemId", "dishName", "baseQty", "ingredients", "sizes", "notes", "createdAt", "updatedAt"]
+    },
+    "StockBatch": {
+      "title": "StockBatch",
+      "description": "Inventory lot/batch with optional expiry date for FEFO consumption.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "enum": ["كجم", "جم", "لتر", "مل", "صندوق", "قطعة", "وجبة"] },
+        "qtyInitial": { "type": "number" },
+        "qtyRemaining": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "receivedDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "expiryDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "purchaseId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "itemId", "itemName", "unit", "qtyInitial", "qtyRemaining", "unitCost", "receivedDate", "expiryDate", "purchaseId", "notes", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Append-only stock movement ledger for purchases, sales, recipe consumption, and waste.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "enum": ["كجم", "جم", "لتر", "مل", "صندوق", "قطعة", "وجبة"] },
+        "kind": { "type": "string", "enum": ["شراء", "بيع", "استهلاك وصفة", "إتلاف", "تسوية", "إلغاء بيع"] },
+        "qtyDelta": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "batchId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "referenceId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "movementDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "itemId", "itemName", "unit", "kind", "qtyDelta", "unitCost", "totalCost", "batchId", "referenceId", "reason", "movementDate", "actorName", "createdAt"]
+    },
+    "CashierShift": {
+      "title": "CashierShift",
+      "description": "Cashier shift tracking opening float, linked sales, counted cash, and variance.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "registerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "openedById": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "openedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "openedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "openingFloat": { "type": "number" },
+        "status": { "type": "string", "enum": ["مفتوحة", "مغلقة"] },
+        "closedByName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "closedAtIso": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "expectedCash": { "type": "number" },
+        "countedCash": { "type": "number" },
+        "variance": { "type": "number" },
+        "varianceReason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "salesCount": { "type": "integer" },
+        "cashSalesTotal": { "type": "number" },
+        "bankSalesTotal": { "type": "number" },
+        "creditSalesTotal": { "type": "number" },
+        "totalSales": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "totalDiscounts": { "type": "number" },
+        "cashInOther": { "type": "number" },
+        "cashOutOther": { "type": "number" },
+        "shiftDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "registerName", "openedById", "openedByName", "openedAtIso", "openingFloat", "status", "closedByName", "closedAtIso", "expectedCash", "countedCash", "variance", "varianceReason", "salesCount", "cashSalesTotal", "bankSalesTotal", "creditSalesTotal", "totalSales", "totalTax", "totalDiscounts", "cashInOther", "cashOutOther", "shiftDate", "createdAt", "updatedAt"]
+    },
+    "RestaurantTable": {
+      "title": "RestaurantTable",
+      "description": "Dining hall table definition and live occupancy status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "section": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "seats": { "type": "integer" },
+        "status": { "type": "string", "enum": ["فارغة", "مشغولة", "طلب جاهز", "طلب الحساب"] },
+        "activeOrderId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "section", "seats", "status", "activeOrderId", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "RestaurantOrder": {
+      "title": "RestaurantOrder",
+      "description": "Live restaurant order synced with KDS across dine-in, takeaway, and delivery.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "orderType": { "type": "string", "enum": ["صالة", "سفري", "توصيل", "مباشر"] },
+        "tableId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "tableName": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["مفتوح", "معلق", "مكتمل", "ملغي"] },
+        "kitchenStatus": { "type": "string", "enum": ["جديد", "قيد التحضير", "جاهز", "تم التسليم"] },
+        "lines": { "type": "array" },
+        "discount": { "type": "number" },
+        "serviceFee": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "deliveryPlatformName": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "deliveryCommissionPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "deliveryCommissionType": { "type": "string", "enum": ["percent", "fixed"] },
+        "deliveryCommissionFixedAmount": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "customerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "customerPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "deliveryAddress": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "driverName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "driverStatus": { "type": "string", "enum": ["", "قيد التجهيز", "مع السائق", "تم التوصيل"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "openedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "currentRound": { "type": "integer" },
+        "saleId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "shiftId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orderNumber", "orderType", "tableId", "tableName", "status", "kitchenStatus", "lines", "discount", "serviceFee", "deliveryFee", "customerName", "customerPhone", "deliveryAddress", "driverName", "driverStatus", "notes", "openedAtIso", "updatedAtIso", "currentRound", "saleId", "shiftId", "createdAt", "updatedAt"]
+    },
+    "DeliveryPlatformOrder": {
+      "title": "DeliveryPlatformOrder",
+      "description": "Manually logged external delivery aggregator order with commission calculation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "externalOrderNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "subtotal": { "type": "number" },
+        "commissionPercent": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "netAmount": { "type": "number" },
+        "orderDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["مكتمل", "ملغي"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platformName", "externalOrderNumber", "subtotal", "commissionPercent", "commissionAmount", "netAmount", "orderDate", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "PublicMenu": {
+      "title": "PublicMenu",
+      "description": "Public read-only QR menu snapshot containing item names, categories, sizes, and prices only (zero PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "items": { "type": "array" },
+        "updatedAtIso": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopName", "currency", "items", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Full branch record (owner-only, contains linked Google email, phone, and address).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "linkedEmail": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "isMain": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "code", "address", "phone", "linkedEmail", "isMain", "active", "createdAt", "updatedAt"]
+    },
+    "BranchDirectoryEntry": {
+      "title": "BranchDirectoryEntry",
+      "description": "PII-isolated branch directory mirror readable by owner and verified linked branch devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isMain": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "isMain", "active", "updatedAt"]
+    },
+    "BranchLink": {
+      "title": "BranchLink",
+      "description": "Top-level lookup document keyed by lowercased Google email linking a device to a specific branch.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "branchId", "email", "branchName", "active", "createdAt", "updatedAt"]
+    },
+    "BranchStockEntry": {
+      "title": "BranchStockEntry",
+      "description": "Cross-branch stock quantity snapshot (no prices, costs, sales, or PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "enum": ["كجم", "جم", "لتر", "مل", "صندوق", "قطعة", "وجبة"] },
+        "stockQty": { "type": "number" },
+        "minStock": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "branchId", "itemId", "itemName", "unit", "stockQty", "minStock", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/shops/{shopId}": {
+      "schema": {
+        "$ref": "#/entities/ShopProfile"
+      },
+      "description": "Fish shop owner root profile and sequential invoice counters."
+    },
+    "/shops/{shopId}/items/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/FishItem"
+      },
+      "description": "Catalog fish items, prices, opening stock, and inventory levels."
+    },
+    "/shops/{shopId}/parties/{partyId}": {
+      "schema": {
+        "$ref": "#/entities/PartyAccount"
+      },
+      "description": "Customer and supplier accounts with cash/credit classifications and opening balances."
+    },
+    "/shops/{shopId}/stocktakes/{stocktakeId}": {
+      "schema": {
+        "$ref": "#/entities/StocktakeRecord"
+      },
+      "description": "Inventory stocktake and opening stock history records."
+    },
+    "/shops/{shopId}/sales/{saleId}": {
+      "schema": {
+        "$ref": "#/entities/SaleInvoice"
+      },
+      "description": "Sales invoices issued to customers."
+    },
+    "/shops/{shopId}/purchases/{purchaseId}": {
+      "schema": {
+        "$ref": "#/entities/PurchaseInvoice"
+      },
+      "description": "Purchase invoices from fish markets and suppliers."
+    },
+    "/shops/{shopId}/treasury/{txId}": {
+      "schema": {
+        "$ref": "#/entities/TreasuryTransaction"
+      },
+      "description": "Immutable cashbox ledger entries for inflows and outflows."
+    },
+    "/shops/{shopId}/staff/{staffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffUser"
+      },
+      "description": "Shop operator accounts with role permissions and hashed PINs."
+    },
+    "/shops/{shopId}/auditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLogEntry"
+      },
+      "description": "Audit log entries tracking user edits, deletions, cancellations, and stock adjustments."
+    },
+    "/shops/{shopId}/closings/{closingId}": {
+      "schema": {
+        "$ref": "#/entities/ClosingRecord"
+      },
+      "description": "Period closing records and archived invoice cleanup summaries."
+    },
+    "/shops/{shopId}/recipes/{recipeId}": {
+      "schema": { "$ref": "#/entities/DishRecipe" },
+      "description": "Dish recipes and food cost ingredient definitions."
+    },
+    "/shops/{shopId}/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/StockBatch" },
+      "description": "Stock batches with expiry dates for FEFO consumption."
+    },
+    "/shops/{shopId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Append-only stock movement and waste ledger."
+    },
+    "/shops/{shopId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/CashierShift" },
+      "description": "Cashier shifts and Z-report closing snapshots."
+    },
+    "/shops/{shopId}/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/RestaurantTable" },
+      "description": "Dining hall tables and live statuses."
+    },
+    "/shops/{shopId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/RestaurantOrder" },
+      "description": "Live restaurant orders synced with KDS."
+    },
+    "/shops/{shopId}/deliveryOrders/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryPlatformOrder" },
+      "description": "Manual delivery platform orders and commission tracking."
+    },
+    "/publicMenus/{shopId}": {
+      "schema": { "$ref": "#/entities/PublicMenu" },
+      "description": "Public read-only QR menu (single-doc get only, never listable, zero PII)."
+    },
+    "/branchLinks/{emailKey}": {
+      "schema": { "$ref": "#/entities/BranchLink" },
+      "description": "Maps a verified lowercased Google email to a single branch of a shop for Firestore security isolation."
+    },
+    "/shops/{shopId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Owner-only full branch records including linked Google emails, phones, and addresses."
+    },
+    "/shops/{shopId}/branchDirectory/{branchId}": {
+      "schema": { "$ref": "#/entities/BranchDirectoryEntry" },
+      "description": "PII-isolated branch directory readable by owner and linked branch devices."
+    },
+    "/shops/{shopId}/branchStock/{stockDocId}": {
+      "schema": { "$ref": "#/entities/BranchStockEntry" },
+      "description": "Cross-branch stock quantities readable by owner and linked branch devices (zero prices/costs/sales/PII)."
+    }
+  }
+}
