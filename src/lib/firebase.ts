@@ -56,6 +56,10 @@ export function isMarsaaAndroidWrapper(): boolean {
 }
 
 export async function signInWithGoogle(): Promise<UserCredential | null> {
+  // Always offer the account chooser: without it Google silently reuses the
+  // existing browser session, so "sign in with the second account" opened
+  // the first account's shop (or its permission error) with no way to tell.
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
   if (isMarsaaAndroidWrapper()) {
     await signInWithRedirect(auth, googleProvider);
     return null; // page navigates away; result arrives via auth state
