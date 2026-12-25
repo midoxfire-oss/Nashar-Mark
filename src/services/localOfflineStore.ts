@@ -103,6 +103,7 @@ import {
 } from '../lib/barcodeUtils';
 import {
   assertCancelDoesNotCreateFractionalStock,
+  assertResultingStockQty,
   assertUnitQty,
 } from '../lib/qtyRules';
 import {
@@ -1480,6 +1481,27 @@ export function batchUpdateLocalItemImages(
     saveState(state);
   }
   return count;
+}
+
+/**
+ * Pre-validates a local stock increment (item exists + resulting branch
+ * balance obeys unit rules) without writing anything. Callers that save
+ * other records alongside the stock change must call this first so a
+ * rejection leaves no partial trace.
+ */
+export function assertLocalItemStockIncrement(itemId: string, delta: number, branchId?: string): number {
+  const state = loadState();
+  const item = state.items.find((i) => i.id === itemId);
+  if (!item) throw new Error('الصنف المختار غير موجود بالمخزون.');
+  const branch = resolveWriteBranchId(branchId);
+  const nextQty = assertResultingStockQty(
+    getLocalBranchStockQty(state, branch, item),
+    delta,
+    item.unit,
+    `كمية الصنف «${item.name}»`,
+  );
+  assertValidStockQty(nextQty, 'كمية المخزون');
+  return nextQty;
 }
 
 export function incrementLocalItemStock(itemId: string, delta: number, branchId?: string): void {

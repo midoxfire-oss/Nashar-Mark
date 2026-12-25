@@ -43,10 +43,12 @@ import {
   isLocalOfflineUid,
   LOCAL_OFFLINE_UID,
   normalizeDuplicateNameKey,
+  assertLocalItemStockIncrement,
   incrementLocalItemStock,
+  LOCAL_DB_KEY,
   restoreLocalBranchStockDelta,
 } from './localOfflineStore';
-import { assertUnitQty } from '../lib/qtyRules';
+import { assertResultingStockQty, assertUnitQty } from '../lib/qtyRules';
 import {
   SCHEMA_LIMITS,
   type AuditActor,
@@ -533,6 +535,13 @@ export async function createStockBatch(
   };
 
   if (isLocalOfflineUid(uid)) {
+    // Validate the resulting stock balance BEFORE any write: a fractional
+    // legacy balance (e.g. 3.5 piece) + 2 must reject with zero trace,
+    // not after the batch/movement were already saved.
+    if (input.addToStock) assertLocalItemStockIncrement(payload.itemId, qty, branchId);
+    const prevRestRaw = localStorage.getItem(LOCAL_REST_KEY);
+    const prevDbRaw = localStorage.getItem(LOCAL_DB_KEY);
+    try {
     const state = loadRestState();
     const ts = nowTs();
     state.batches.push({ id, ...payload, createdAt: ts, updatedAt: ts });
@@ -557,10 +566,40 @@ export async function createStockBatch(
     saveRestState(state);
     if (input.addToStock) incrementLocalItemStock(payload.itemId, qty, branchId);
     return id;
+    } catch (err) {
+      // Batch/movement (restaurant key) and item/branch stock (offline key)
+      // are one operation: roll both back so rejection/retry leaves no trace.
+      try {
+        if (prevRestRaw === null) localStorage.removeItem(LOCAL_REST_KEY);
+        else localStorage.setItem(LOCAL_REST_KEY, prevRestRaw);
+        if (prevDbRaw === null) localStorage.removeItem(LOCAL_DB_KEY);
+        else localStorage.setItem(LOCAL_DB_KEY, prevDbRaw);
+      } catch { /* surface original error */ }
+      throw err;
+    }
   }
 
   const path = `shops/${uid}/batches/${id}`;
   try {
+    if (input.addToStock) {
+      // Pre-validate resulting item/branch balances before any write; the
+      // writeBatch below then commits batch+movement+stock atomically, so
+      // a rejection (here or in rules) leaves no partial trace to retry over.
+      const itemSnap = await getDoc(doc(db, 'shops', uid, 'items', payload.itemId));
+      if (!itemSnap.exists()) throw new Error('الصنف المختار غير موجود بالمخزون.');
+      const itemData = itemSnap.data() as { stockQty?: number; unit?: FishUnit; name?: string };
+      const label = `كمية الصنف «${itemData.name || payload.itemName}»`;
+      if (branchId === MAIN_BRANCH_ID) {
+        assertResultingStockQty(Number(itemData.stockQty) || 0, qty, itemData.unit || payload.unit, label);
+      }
+      const branchSnap = await getDoc(
+        doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, payload.itemId)),
+      );
+      const branchQty = branchSnap.exists()
+        ? Number((branchSnap.data() as { stockQty?: number }).stockQty) || 0
+        : 0;
+      assertResultingStockQty(branchQty, qty, itemData.unit || payload.unit, label);
+    }
     const batch = writeBatch(db);
     batch.set(doc(db, 'shops', uid, 'batches', id), {
       ...payload,

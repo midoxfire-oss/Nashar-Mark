@@ -56,6 +56,22 @@ export function assertUnitQty(
   }
 }
 
+/**
+ * Validates the stock balance that would result from adding `deltaQty`
+ * BEFORE any write happens, so a rejected receipt leaves no trace.
+ * Returns the resulting balance.
+ */
+export function assertResultingStockQty(
+  currentQty: number,
+  deltaQty: number,
+  unit: string | undefined | null,
+  label: string,
+): number {
+  const nextQty = roundQty((Number(currentQty) || 0) + deltaQty);
+  assertUnitQty(nextQty, unit, label, { allowZero: true });
+  return nextQty;
+}
+
 export interface CancelStockChangeInput {
   itemName: string;
   unit?: string | null;
