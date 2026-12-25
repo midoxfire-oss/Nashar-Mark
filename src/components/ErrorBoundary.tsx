@@ -32,8 +32,8 @@ export class ErrorBoundary extends React.Component<
         this.state.message.includes('صلاحيات الأمان')
       ) {
         friendlyMsg = 'تعذر الوصول للبيانات بسبب صلاحيات الأمان. تأكد من تسجيل الدخول بحساب Google صاحب المحل.';
-      } else if (this.state.message.includes('Quota exceeded') || this.state.message.includes('الحد اليومي')) {
-        friendlyMsg = 'تم الوصول للحد اليومي المجاني لقاعدة البيانات. يُعاد ضبط الحصة في اليوم التالي.';
+      } else if (this.state.message.includes('Quota exceeded') || this.state.message.includes('resource-exhausted') || this.state.message.includes('حصة استخدام قاعدة البيانات')) {
+        friendlyMsg = 'تم تجاوز حصة استخدام قاعدة البيانات حالياً. حاول مرة أخرى لاحقاً، وإذا استمر الخطأ تواصل مع الدعم.';
       }
 
       return (

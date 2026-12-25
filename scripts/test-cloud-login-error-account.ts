@@ -47,5 +47,12 @@ check('boundary recognises Arabic permission message', boundary.includes('صلا
 check('boundary shows account and sign-out',
   boundary.includes('auth.currentUser?.email') && boundary.includes('تسجيل الخروج / اختيار حساب آخر'));
 
+// Quota wording must stay generic: resource-exhausted is not
+// necessarily the daily free-tier limit.
+check('quota message does not assume daily free limit',
+  !firebase.includes('الحد اليومي') && !boundary.includes('الحد اليومي') &&
+  !boundary.includes('المجاني') && firebase.includes('حصة استخدام قاعدة البيانات') &&
+  boundary.includes('حصة استخدام قاعدة البيانات'));
+
 console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);
