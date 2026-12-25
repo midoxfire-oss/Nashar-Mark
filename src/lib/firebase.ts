@@ -139,7 +139,7 @@ export function arabicFirestoreMessage(error: unknown): string {
     return 'السجل المطلوب غير موجود. حدّث الصفحة ثم حاول مرة أخرى.';
   }
   if (code.includes('resource-exhausted') || raw.includes('Quota exceeded')) {
-    return 'تم الوصول للحد اليومي لقاعدة البيانات. حاول مرة أخرى لاحقاً.';
+    return 'تم تجاوز حصة استخدام قاعدة البيانات حالياً. حاول مرة أخرى لاحقاً، وإذا استمر الخطأ تواصل مع الدعم.';
   }
   if (code.includes('unauthenticated')) {
     return 'انتهت جلسة تسجيل الدخول. سجل الدخول بحساب Google صاحب المحل ثم حاول مرة أخرى.';
