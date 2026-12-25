@@ -71,11 +71,11 @@ ok('restore verification rejects wrong PIN',
 // UI wiring: reset form on PIN screen + restore-failure state, server verify.
 const form = readFileSync('src/components/OwnerPinResetForm.tsx', 'utf8');
 const modal = readFileSync('src/components/StaffSwitchModal.tsx', 'utf8');
-const backupModal = readFileSync('src/components/BackupAndShareModal.tsx', 'utf8');
+const app = readFileSync('src/App.tsx', 'utf8');
 ok('form verifies owner password server-side requireOwner',
   form.includes('verifyLicensePassword(ownerPassword, true, true)'));
 ok('PIN screen offers owner reset', modal.includes('OwnerPinResetForm'));
-ok('restore failure state offers owner reset',
-  backupModal.includes('backupPinError && staff.length > 0') && backupModal.includes('OwnerPinResetForm'));
+ok('App wires owner reset into PIN screen (button actually renders)',
+  app.includes('onOwnerPinReset={async (manager, pinHash)') && app.includes('saveStaffUser(uid, {'));
 
 console.log(`${pass} passed`);

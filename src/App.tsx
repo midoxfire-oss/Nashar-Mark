@@ -2788,6 +2788,26 @@ function MainWorkspace({
               permissions: targetUser.permissions,
             });
           }}
+          onOwnerPinReset={async (manager, pinHash) => {
+            await saveStaffUser(uid, {
+              id: manager.id,
+              name: manager.name,
+              role: manager.role,
+              pinHash,
+              hasPin: true,
+              active: manager.active,
+              isOwnerAdmin: manager.isOwnerAdmin,
+              permissions: manager.permissions,
+            });
+            void logAuditEvent(uid, {
+              actor: { id: manager.id, name: manager.name, role: manager.role },
+              action: 'تعديل',
+              entityType: 'مستخدم',
+              entityId: manager.id,
+              entityLabel: manager.name,
+              details: 'أُعيد تعيين رمز PIN المدير بعد التحقق بكلمة مرور المالك من شاشة الدخول.',
+            });
+          }}
           onPinFailed={(targetUser, attempts) => {
             void logAuditEvent(uid, {
               actor: { id: targetUser.id, name: targetUser.name, role: targetUser.role },
