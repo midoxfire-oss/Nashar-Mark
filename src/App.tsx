@@ -130,7 +130,7 @@ import {
   LAST_BACKUP_TS_KEY,
   markFirstSeenIfMissing,
 } from './lib/backupUtils';
-import { auth, db } from './lib/firebase';
+import { auth, completeGoogleRedirectSignIn, db } from './lib/firebase';
 import {
   applyReadOnlyPermissions,
   canAccessTab,
@@ -422,6 +422,7 @@ function MainWorkspace({
     if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
       void navigator.storage.persist().catch(() => {});
     }
+    completeGoogleRedirectSignIn();
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       // An explicit Local Only choice survives a signed-in Google account:
@@ -1217,7 +1218,52 @@ function MainWorkspace({
   }
 
   if (fatalError) {
-    throw fatalError;
+    // A cloud data-load failure must not dead-end on a generic error screen:
+    // show which Google account is signed in and offer retry / sign-out so
+    // the user can pick another account instead of reloading into the
+    // same failure forever.
+    return (
+      <div className="min-h-screen bg-[var(--app-canvas)] flex items-center justify-center p-6" dir="rtl">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-[var(--card-shadow)]">
+          <div className="flex items-center gap-3">
+            <MersaaLogo size={40} />
+            <div>
+              <h1 className="font-display text-base font-bold text-slate-900">
+                تعذر تحميل بيانات المحل
+              </h1>
+              <p className="text-xs text-slate-500">{fatalError.message}</p>
+            </div>
+          </div>
+          {user?.email && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700" dir="ltr">
+              {user.email}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setFatalError(null);
+              setWorkspaceReloadNonce((n) => n + 1);
+            }}
+            className="w-full py-2.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-sm font-semibold cursor-pointer"
+          >
+            إعادة المحاولة
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearAllSavedActiveStaffIds();
+              resetPendingWrites();
+              setFatalError(null);
+              void signOut(auth);
+            }}
+            className="w-full py-2 px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+          >
+            تسجيل الخروج / اختيار حساب آخر
+          </button>
+        </div>
+      </div>
+    );
   }
 
   if (
@@ -1265,6 +1311,9 @@ function MainWorkspace({
               <p className="text-xs text-slate-500">
                 تم الفتح بالقراءة فقط — لم يتم إنشاء أي مستند أو رفع أي بيانات تلقائياً.
               </p>
+              {user?.email && (
+                <p className="text-xs text-slate-700" dir="ltr">{user.email}</p>
+              )}
             </div>
           </div>
           {isReadOnlyLicense ? (

@@ -1,5 +1,7 @@
 import React from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, LogOut, RefreshCw } from 'lucide-react';
+import { signOut } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -25,9 +27,12 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       let friendlyMsg = 'حدث خطأ غير متوقع أثناء تحميل البيانات.';
-      if (this.state.message.includes('Missing or insufficient permissions')) {
-        friendlyMsg = 'تعذر الوصول للبيانات بسبب صلاحيات الأمان. تأكد من تسجيل الدخول بحساب Google مُتحقق منه.';
-      } else if (this.state.message.includes('Quota exceeded')) {
+      if (
+        this.state.message.includes('Missing or insufficient permissions') ||
+        this.state.message.includes('صلاحيات الأمان')
+      ) {
+        friendlyMsg = 'تعذر الوصول للبيانات بسبب صلاحيات الأمان. تأكد من تسجيل الدخول بحساب Google صاحب المحل.';
+      } else if (this.state.message.includes('Quota exceeded') || this.state.message.includes('الحد اليومي')) {
         friendlyMsg = 'تم الوصول للحد اليومي المجاني لقاعدة البيانات. يُعاد ضبط الحصة في اليوم التالي.';
       }
 
@@ -39,6 +44,9 @@ export class ErrorBoundary extends React.Component<
             </div>
             <h2 className="text-lg font-bold text-slate-900">تعذر إكمال العملية</h2>
             <p className="text-sm text-slate-600 leading-relaxed">{friendlyMsg}</p>
+            {auth.currentUser?.email && (
+              <p className="text-xs text-slate-500" dir="ltr">{auth.currentUser.email}</p>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -50,6 +58,18 @@ export class ErrorBoundary extends React.Component<
               <RefreshCw className="w-4 h-4" />
               <span>إعادة تحميل الصفحة</span>
             </button>
+            {auth.currentUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  void signOut(auth).finally(() => window.location.reload());
+                }}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>تسجيل الخروج / اختيار حساب آخر</span>
+              </button>
+            )}
           </div>
         </div>
       );
