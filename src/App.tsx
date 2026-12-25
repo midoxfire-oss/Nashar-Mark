@@ -130,7 +130,7 @@ import {
   LAST_BACKUP_TS_KEY,
   markFirstSeenIfMissing,
 } from './lib/backupUtils';
-import { auth, completeGoogleRedirectSignIn, db } from './lib/firebase';
+import { auth, completeGoogleRedirectSignIn, db, signInWithGoogle } from './lib/firebase';
 import {
   applyReadOnlyPermissions,
   canAccessTab,
@@ -1156,7 +1156,9 @@ function MainWorkspace({
     // and its invoice silently reverted on re-login: the pending writes
     // showed locally, then the server snapshot replaced them. Flush first;
     // if anything is still pending, stay signed in and say so.
-    if (user && !localMode) {
+    // Read-only licence: writes are blocked and triggerSyncNow always
+    // fails, so flushing here would trap the user in the workspace.
+    if (user && !localMode && !isReadOnlyLicense) {
       const res = await triggerSyncNow();
       if (!res.ok) {
         showToast('فيه بيانات لسه ما اتزامنتش مع السحابة، فالخروج اتوقف عشان ما تضيعش. اتأكد من الإنترنت وحاول تاني.', 'error');
@@ -1170,6 +1172,33 @@ function MainWorkspace({
     } else {
       setLocalOfflineModeEnabled(false);
       setLocalMode(false);
+    }
+  }
+
+  // No-shop / load-error screens: the signed-in account is the wrong one
+  // (or read-only), so there is nothing of its to flush — routing this
+  // through handleExitWorkspace let a failing sync (always failing in
+  // read-only mode, toast not even rendered on these screens) silently
+  // abort the sign-out and trap the user on the wrong account. Sign out
+  // directly, then open Google's account chooser (select_account).
+  async function handleSignOutChooseAccount() {
+    clearAllSavedActiveStaffIds();
+    resetPendingWrites();
+    setFatalError(null);
+    setCloudShopMissing(false);
+    setShop(null);
+    setLocalOfflineModeEnabled(false);
+    setLocalMode(false);
+    try {
+      await signOut(auth);
+    } catch {
+      // Still try the chooser; a fresh sign-in replaces the session.
+    }
+    try {
+      await signInWithGoogle();
+    } catch {
+      // Chooser cancelled/blocked: stay signed out on SignInScreen,
+      // whose Google button retries with the same account chooser.
     }
   }
 
@@ -1251,12 +1280,7 @@ function MainWorkspace({
           </button>
           <button
             type="button"
-            onClick={() => {
-              clearAllSavedActiveStaffIds();
-              resetPendingWrites();
-              setFatalError(null);
-              void signOut(auth);
-            }}
+            onClick={() => void handleSignOutChooseAccount()}
             className="w-full py-2 px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
           >
             تسجيل الخروج / اختيار حساب آخر
@@ -1332,10 +1356,10 @@ function MainWorkspace({
           )}
           <button
             type="button"
-            onClick={() => void handleExitWorkspace()}
+            onClick={() => void handleSignOutChooseAccount()}
             className="w-full py-2 px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
           >
-            تسجيل الخروج / العودة
+            تسجيل الخروج / اختيار حساب آخر
           </button>
         </div>
       </div>

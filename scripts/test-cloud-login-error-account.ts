@@ -18,6 +18,30 @@ check('fatal screen offers sign out / choose account',
   app.includes('تسجيل الخروج / اختيار حساب آخر') && /signOut\(auth\)/.test(app));
 check('missing-shop screen shows account', /cloudShopMissing[\s\S]*?user\?\.email/.test(app));
 
+// Regression: the no-shop/read-only sign-out button routed through
+// handleExitWorkspace, whose sync flush always fails in read-only mode
+// (and can fail for a wrong account with no shop), silently aborting
+// the sign-out with a toast these screens never render.
+const handler = app.slice(app.indexOf('async function handleSignOutChooseAccount'),
+  app.indexOf('async function handleFactoryReset'));
+check('sign-out/chooser handler exists', handler.length > 0);
+check('handler signs out before opening chooser',
+  handler.indexOf('await signOut(auth)') > -1 &&
+  handler.indexOf('await signOut(auth)') < handler.indexOf('await signInWithGoogle()'));
+check('handler never sync-flushes (nothing of wrong account to flush)',
+  !handler.includes('triggerSyncNow'));
+check('handler clears no-shop/error/local state',
+  handler.includes('setCloudShopMissing(false)') && handler.includes('setFatalError(null)') &&
+  handler.includes('setLocalMode(false)'));
+const noShop = app.slice(app.indexOf('if (cloudShopMissing'), app.indexOf('if (!uid || !shop)'));
+check('no-shop button uses sign-out/chooser, not exit-workspace',
+  noShop.includes('handleSignOutChooseAccount') && !noShop.includes('handleExitWorkspace') &&
+  noShop.includes('تسجيل الخروج / اختيار حساب آخر'));
+const fatal = app.slice(app.indexOf('if (fatalError)'), app.indexOf('branchResolutionReady) ||'));
+check('fatal screen button uses sign-out/chooser', fatal.includes('handleSignOutChooseAccount'));
+check('exit-workspace skips sync flush in read-only mode',
+  /if \(user && !localMode && !isReadOnlyLicense\) \{\s*\n\s*const res = await triggerSyncNow/.test(app));
+
 const boundary = readFileSync('src/components/ErrorBoundary.tsx', 'utf8');
 check('boundary recognises Arabic permission message', boundary.includes('صلاحيات الأمان'));
 check('boundary shows account and sign-out',
