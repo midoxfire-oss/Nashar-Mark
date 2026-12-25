@@ -902,10 +902,14 @@ service cloud.firestore {
 
     // Shop profile collection
     match /shops/{shopId} {
-      allow get: if isValidId(shopId) && canReadShopCatalog(shopId);
+      // First read/init for a brand-new account: the owner may always get
+      // shops/{own uid} (missing doc included) and create exactly that doc,
+      // even before email_verified lands in the token. Isolation is by path:
+      // uid must equal shopId, and the profile validator pins ownerId to it.
+      allow get: if isValidId(shopId) && (isShopOwnerPath(shopId) || canReadShopCatalog(shopId));
       allow list: if isShopOwnerPath(shopId);
       allow create: if isValidId(shopId) &&
-        isVerifiedUser() &&
+        isSignedIn() &&
         request.auth.uid == shopId &&
         isValidShopProfile(incoming(), shopId) &&
         incoming().createdAt == request.time &&
