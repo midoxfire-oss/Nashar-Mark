@@ -217,7 +217,7 @@ export function SyncStatusPopover({ onUnlinkCloud, accountEmail }: SyncStatusPop
   }
 
   return (
-    <div className="relative no-print" ref={ref} dir="rtl">
+    <div className="relative no-print shrink-0" ref={ref} dir="rtl">
       <button
         type="button"
         onClick={() => {
