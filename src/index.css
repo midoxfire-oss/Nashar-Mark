@@ -55,6 +55,18 @@ html[data-theme="harbor"] {
   --sb-warn-text: #f3cc7a;
   --sb-grp-kitchen: #6bd4be;
   --sb-grp-finance: #e2be72;
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(212,166,80,.38), transparent 55%), linear-gradient(160deg, #062128 0%, #0a2d36 48%, #0f5666 100%);
+  --home-tile-bg: #0d3a46;
+  --home-tile-border: rgba(212,166,80,.38);
+  --home-heading: #ffffff;
+  --home-label: #f8fafc;
+  --home-watermark: rgba(212,166,80,.20);
+  --home-chip-1-bg: rgba(212,166,80,.28); --home-chip-1-fg: #f3cc7a;
+  --home-chip-2-bg: rgba(45,212,191,.24); --home-chip-2-fg: #5eead4;
+  --home-chip-3-bg: rgba(251,113,133,.24); --home-chip-3-fg: #fda4af;
+  --home-chip-4-bg: rgba(56,189,248,.24); --home-chip-4-fg: #7dd3fc;
+  --home-chip-5-bg: rgba(52,211,153,.24); --home-chip-5-fg: #6ee7b7;
+  --home-chip-6-bg: rgba(167,139,250,.26); --home-chip-6-fg: #c4b5fd;
 }
 
 html[data-theme="mediterranean"] {
@@ -104,6 +116,18 @@ html[data-theme="mediterranean"] {
   --sb-warn-text: #b45309;
   --sb-grp-kitchen: #0f766e;
   --sb-grp-finance: #a16207;
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(147,197,253,.45), transparent 55%), linear-gradient(160deg, #0d2645 0%, #1d5fa7 52%, #2f7dd1 100%);
+  --home-tile-bg: #174b85;
+  --home-tile-border: rgba(191,219,254,.48);
+  --home-heading: #ffffff;
+  --home-label: #ffffff;
+  --home-watermark: rgba(191,219,254,.24);
+  --home-chip-1-bg: rgba(255,255,255,.92); --home-chip-1-fg: #1d5fa7;
+  --home-chip-2-bg: rgba(251,191,36,.34); --home-chip-2-fg: #fde68a;
+  --home-chip-3-bg: rgba(45,212,191,.30); --home-chip-3-fg: #99f6e4;
+  --home-chip-4-bg: rgba(251,113,133,.30); --home-chip-4-fg: #fecdd3;
+  --home-chip-5-bg: rgba(74,222,128,.30); --home-chip-5-fg: #bbf7d0;
+  --home-chip-6-bg: rgba(192,132,252,.32); --home-chip-6-fg: #e9d5ff;
 }
 
 html[data-theme="ledger"] {
@@ -153,6 +177,18 @@ html[data-theme="ledger"] {
   --sb-warn-text: #f3cc7a;
   --sb-grp-kitchen: #7cd4c8;
   --sb-grp-finance: #e2c27a;
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(115,199,178,.36), transparent 55%), linear-gradient(160deg, #052922 0%, #0d2b26 48%, #14856e 100%);
+  --home-tile-bg: #0f3d33;
+  --home-tile-border: rgba(115,199,178,.42);
+  --home-heading: #ffffff;
+  --home-label: #f0fdf9;
+  --home-watermark: rgba(115,199,178,.22);
+  --home-chip-1-bg: rgba(115,199,178,.30); --home-chip-1-fg: #99f6e4;
+  --home-chip-2-bg: rgba(226,194,122,.28); --home-chip-2-fg: #f3d98b;
+  --home-chip-3-bg: rgba(56,189,248,.24); --home-chip-3-fg: #7dd3fc;
+  --home-chip-4-bg: rgba(251,113,133,.24); --home-chip-4-fg: #fda4af;
+  --home-chip-5-bg: rgba(163,230,53,.24); --home-chip-5-fg: #bef264;
+  --home-chip-6-bg: rgba(167,139,250,.26); --home-chip-6-fg: #c4b5fd;
 }
 
 /* ============================================================================
@@ -225,6 +261,40 @@ html.dark[data-theme="ledger"] {
   --sb-install-text: #c7efe4;
   --sb-accent-text: #6ed4bb;
 }
+
+
+html.dark {
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(212,166,80,.22), transparent 55%), linear-gradient(160deg, #020617 0%, #0b1220 55%, #0a2d36 100%);
+  --home-tile-bg: #111b2c;
+  --home-watermark: rgba(212,166,80,.16);
+}
+html.dark[data-theme="mediterranean"] {
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(96,165,250,.26), transparent 55%), linear-gradient(160deg, #020617 0%, #0d2645 55%, #174b85 100%);
+  --home-watermark: rgba(147,197,253,.18);
+}
+html.dark[data-theme="ledger"] {
+  --home-bg: radial-gradient(120% 90% at 85% 0%, rgba(110,212,187,.22), transparent 55%), linear-gradient(160deg, #02120e 0%, #052922 55%, #0b5445 100%);
+  --home-watermark: rgba(110,212,187,.18);
+}
+
+/* Premium home icon grid: appearance palette drives background, tiles, chips */
+.home-hero { background: var(--home-bg); background-color: #062128; }
+html[data-theme="mediterranean"] .home-hero { background-color: #0d2645; }
+html[data-theme="ledger"] .home-hero { background-color: #052922; }
+.home-watermark { color: var(--home-watermark); }
+.home-tile {
+  /* Opaque tiles, no blur filter: ArkWeb repainted blurred tiles as white bands with invisible labels. */
+  background: var(--home-tile-bg);
+  border: 1px solid var(--home-tile-border);
+  color: var(--home-label);
+}
+.home-tile:hover { border-color: var(--home-watermark); }
+.home-chip { background: var(--home-chip-1-bg); color: var(--home-chip-1-fg); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.home-grid > :nth-child(6n+2) .home-chip { background: var(--home-chip-2-bg); color: var(--home-chip-2-fg); }
+.home-grid > :nth-child(6n+3) .home-chip { background: var(--home-chip-3-bg); color: var(--home-chip-3-fg); }
+.home-grid > :nth-child(6n+4) .home-chip { background: var(--home-chip-4-bg); color: var(--home-chip-4-fg); }
+.home-grid > :nth-child(6n+5) .home-chip { background: var(--home-chip-5-bg); color: var(--home-chip-5-fg); }
+.home-grid > :nth-child(6n+6) .home-chip { background: var(--home-chip-6-bg); color: var(--home-chip-6-fg); }
 
 /* ============================================================================
    Typography Choices (always 1 display + 1 body + IBM Plex Mono for numbers)

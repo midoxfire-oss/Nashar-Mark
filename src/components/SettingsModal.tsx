@@ -133,19 +133,19 @@ const PALETTE_SWATCH_CLASSES: Record<
 > = {
   harbor: {
     sidebar: 'bg-[#0a2d36]',
-    canvas: 'bg-[#f6f5f1]',
+    canvas: 'bg-[#0a2d36]',
     accent: 'bg-[#0f5666]',
     bar: 'bg-[#d4a650]',
   },
   mediterranean: {
     sidebar: 'bg-[#ffffff] border-l border-[#dbe4ef]',
-    canvas: 'bg-[#f4f7fb]',
+    canvas: 'bg-[#1d5fa7]',
     accent: 'bg-[#1d5fa7]',
     bar: 'bg-[#1d5fa7]',
   },
   ledger: {
     sidebar: 'bg-[#0d2b26]',
-    canvas: 'bg-[#f5f7f6]',
+    canvas: 'bg-[#0d2b26]',
     accent: 'bg-[#0f6b58]',
     bar: 'bg-[#73c7b2]',
   },
@@ -814,8 +814,8 @@ export function SettingsModal({
                           <span className={`h-2 w-4 rounded-xs ${sw.accent}`} />
                         </div>
                         <div className="grid grid-cols-2 gap-1">
-                          <span className="h-3 rounded-xs bg-[#ffffff] border border-black/5" />
-                          <span className="h-3 rounded-xs bg-[#ffffff] border border-black/5" />
+                          <span className="h-3 rounded-xs bg-white/20 border border-white/25" />
+                          <span className="h-3 rounded-xs bg-white/20 border border-white/25" />
                         </div>
                       </div>
                     </div>

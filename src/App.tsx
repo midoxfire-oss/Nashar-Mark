@@ -3,15 +3,9 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { onSnapshotsInSync } from 'firebase/firestore';
 import {
   AlertTriangle,
-  Banknote,
-  BarChart3,
-  Bike,
-  BookOpen,
   Boxes,
   Building2,
-  CalendarClock,
   CheckCircle2,
-  ChefHat,
   ChevronDown,
   Clock,
   DatabaseBackup,
@@ -19,26 +13,19 @@ import {
   EyeOff,
   HardDrive,
   KeyRound,
-  LayoutDashboard,
+  LayoutGrid,
   Lock,
   LogOut,
   Menu,
   Moon,
-  Package,
   PanelRightClose,
   PanelRightOpen,
   Radio,
-  ReceiptText,
   Settings,
   Shield,
-  ShoppingBag,
   SlidersHorizontal,
   Sun,
-  Timer,
   UserCheck,
-  Users,
-  UtensilsCrossed,
-  Wallet,
   X,
 } from 'lucide-react';
 import { BackupAndShareModal } from './components/BackupAndShareModal';
@@ -147,6 +134,7 @@ import {
   normalizeAllowedModules,
   type LicenseAllowedModules,
 } from './lib/licenseModules';
+import { ALL_NAV_ITEMS, homeTiles, visibleNavSections } from './lib/homeNav';
 import { markSynced, registerLocalUploadHandler, resetPendingWrites, setSyncLocalMode, setSyncReadOnlyMode, triggerSyncNow } from './lib/syncState';
 import { uploadMissingLocalRecords } from './services/localToCloudSync';
 import { journalStartupSnapshot } from './lib/storageJournal';
@@ -218,44 +206,7 @@ import type {
   TreasuryTransaction,
 } from './types/shop';
 
-type NavItem = { key: AppTab; label: string; icon: typeof LayoutDashboard };
-type NavSection = { title: string; iconColorClass: string; items: NavItem[] };
-
 const HIDDEN_RESTAURANT_TABS = new Set<AppTab>(['tables', 'kds', 'recipes', 'delivery']);
-
-const NAV_SECTIONS: NavSection[] = [
-  {
-    title: 'الرئيسية والمبيعات',
-    iconColorClass: 'text-[var(--sb-accent-text)]',
-    items: [
-      { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-      { key: 'sales', label: 'فواتير المبيعات', icon: ReceiptText },
-      { key: 'shifts', label: 'الورديات والكاشير', icon: Timer },
-    ],
-  },
-  {
-    title: 'الأصناف والمخزون',
-    iconColorClass: 'text-[var(--sb-grp-kitchen)]',
-    items: [
-      { key: 'items', label: 'الأصناف والمخزون والجرد', icon: Package },
-      { key: 'batches', label: 'الدفعات والصلاحية', icon: CalendarClock },
-      { key: 'purchases', label: 'فواتير المشتريات', icon: ShoppingBag },
-    ],
-  },
-  {
-    title: 'المالية والتقارير',
-    iconColorClass: 'text-[var(--sb-grp-finance)]',
-    items: [
-      { key: 'parties', label: 'العملاء والموردون', icon: Users },
-      { key: 'supplier-payments', label: 'سداد الموردين', icon: Banknote },
-      { key: 'treasury', label: 'الخزينة والمصروفات', icon: Wallet },
-      { key: 'reports', label: 'التقارير والأرباح', icon: BarChart3 },
-      { key: 'storage', label: 'المساحة والإقفال', icon: HardDrive },
-    ],
-  },
-];
-
-const ALL_NAV_ITEMS: NavItem[] = NAV_SECTIONS.flatMap((s) => s.items);
 
 const TAB_TITLES: Record<AppTab, string> = {
   dashboard: 'نظرة عامة على المحل',
@@ -338,6 +289,14 @@ function MainWorkspace({
     return 'dashboard';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // Home icon grid is the landing screen; a ?tab= deep link opens that section directly.
+  const [homeOpen, setHomeOpen] = useState(
+    () =>
+      typeof window === 'undefined' ||
+      !ALL_NAV_ITEMS.some(
+        (item) => item.key === new URLSearchParams(window.location.search).get('tab'),
+      ),
+  );
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
@@ -944,17 +903,14 @@ function MainWorkspace({
 
   // Explicit-only policy: no automatic businessType update or license audit write on open.
 
-  const visibleNavSections = useMemo(
-    () =>
-      NAV_SECTIONS.map((section) => ({
-        title: section.title,
-        iconColorClass: section.iconColorClass,
-        items: section.items.filter(
-          (item) => item.key !== 'storage' && canAccessTab(item.key, permissions),
-        ),
-      })).filter((section) => section.items.length > 0),
-    [permissions],
-  );
+  const navSections = useMemo(() => visibleNavSections(permissions), [permissions]);
+  const tiles = useMemo(() => homeTiles(permissions), [permissions]);
+  // Settings is a modal, not a tab, so it needs its own tile/header entry
+  // (same permission gate as the sidebar/mobile settings entry).
+  const canOpenSettings =
+    permissions.canManageSettings ||
+    permissions.canManageLicenses ||
+    permissions.canChangeBusinessType;
 
   useEffect(() => {
     if (HIDDEN_RESTAURANT_TABS.has(activeTab)) {
@@ -1385,6 +1341,7 @@ function MainWorkspace({
       return;
     }
     setActiveTab(tab);
+    setHomeOpen(false);
     setMobileMenuOpen(false);
   }
 
@@ -1431,7 +1388,7 @@ function MainWorkspace({
         </div>
 
         <nav className={`flex-1 ${sidebarCollapsed ? 'px-2.5' : 'px-3'} py-3 space-y-3 overflow-y-auto`}>
-          {visibleNavSections.map((section, sectionIdx) => (
+          {navSections.map((section, sectionIdx) => (
             <div key={section.title} className="space-y-0.5">
               {sidebarCollapsed ? (
                 sectionIdx > 0 && (
@@ -1616,9 +1573,7 @@ function MainWorkspace({
                     <span className="truncate">النسخ الاحتياطي والمشاركة</span>
                   </button>
                 )}
-                {(permissions.canManageSettings ||
-                  permissions.canManageLicenses ||
-                  permissions.canChangeBusinessType) && (
+                {canOpenSettings && (
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(true)}
@@ -1675,8 +1630,8 @@ function MainWorkspace({
       </aside>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden bg-slate-950/60 flex no-print">
-          <div className="w-64 bg-[var(--sb-bg)] text-[var(--sb-text)] border-l border-[var(--sb-border)] h-full flex flex-col">
+        <div className="fixed inset-0 z-[100] lg:hidden bg-slate-950/60 flex no-print">
+          <div className="relative z-[101] w-64 max-w-[85vw] bg-[var(--sb-bg)] text-[var(--sb-text)] border-l border-[var(--sb-border)] h-full flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-4 border-b border-[var(--sb-border)] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <MersaaLogo size={34} />
@@ -1699,7 +1654,7 @@ function MainWorkspace({
               </button>
             </div>
             <nav className="flex-1 p-3 space-y-3 overflow-y-auto">
-              {visibleNavSections.map((section) => (
+              {navSections.map((section) => (
                 <div key={section.title} className="space-y-0.5">
                   <div className="px-3 pb-1 text-[10px] font-bold text-[var(--sb-section)]">
                     {section.title}
@@ -1868,9 +1823,7 @@ function MainWorkspace({
                         <span>النسخ الاحتياطي والمشاركة</span>
                       </button>
                     )}
-                    {(permissions.canManageSettings ||
-                      permissions.canManageLicenses ||
-                      permissions.canChangeBusinessType) && (
+                    {canOpenSettings && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1934,33 +1887,52 @@ function MainWorkspace({
           sidebarCollapsed ? 'lg:pr-[76px]' : 'lg:pr-64'
         } transition-[padding] duration-200 flex flex-col min-w-0 print:pr-0 print:block`}
       >
-        <header className="bg-[var(--app-surface)] border-b border-[var(--app-border)] px-4 lg:px-8 h-16 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="bg-[var(--app-surface)] border-b border-[var(--app-border)] px-3 py-2 xl:px-8 xl:py-0 xl:h-16 flex flex-col xl:flex-row xl:items-center justify-between gap-2 xl:gap-4 sticky top-0 z-30 no-print overflow-x-clip">
+          <div className="flex items-center gap-2 min-w-0 w-full xl:w-auto">
+            <button
+              type="button"
+              onClick={() => setHomeOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
+                homeOpen
+                  ? 'bg-teal-50 text-teal-800'
+                  : 'bg-teal-700 text-white hover:bg-teal-800'
+              }`}
+              aria-label="العودة للرئيسية"
+              aria-current={homeOpen ? 'page' : undefined}
+              title="العودة لشبكة الأقسام الرئيسية"
+            >
+              <LayoutGrid className="w-5 h-5" />
+              <span>الرئيسية</span>
+            </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
               aria-label="القائمة"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="font-display font-bold text-base lg:text-lg text-slate-900 truncate">
-              {isLockedAccount ? 'الحساب بدون صلاحيات' : TAB_TITLES[activeTab]}
+            <h1 className="font-display font-bold text-sm sm:text-base lg:text-lg text-slate-900 truncate min-w-0 flex-1 xl:flex-none">
+              {isLockedAccount
+                ? 'الحساب بدون صلاحيات'
+                : homeOpen
+                  ? 'الرئيسية'
+                  : TAB_TITLES[activeTab]}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 xl:gap-2 w-full xl:w-auto min-w-0">
             {isBranchAccount && branchAccess ? (
               <div
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs font-bold whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs font-bold min-w-0 flex-1 xl:flex-none"
                 title="الفرع المرتبط بهذا الحساب"
               >
                 <Building2 className="w-3.5 h-3.5 text-teal-700" />
-                <span>{branchAccess.branchName}</span>
+                <span className="truncate">{branchAccess.branchName}</span>
               </div>
             ) : assignedBranchId ? (
               <div
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs font-bold whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs font-bold min-w-0 flex-1 xl:flex-none"
                 title="الفرع المخصص لهذا المستخدم"
               >
                 <Building2 className="w-3.5 h-3.5 text-teal-700" />
@@ -1973,7 +1945,7 @@ function MainWorkspace({
             ) : (
               permissions.canViewAllBranches &&
               branches.length > 1 && (
-                <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs min-w-0 flex-1 xl:flex-none">
                   <Building2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
                   <select
                     value={selectedBranchId}
@@ -1983,7 +1955,7 @@ function MainWorkspace({
                       setActiveWriteBranchId(next);
                     }}
                     aria-label="اختيار الفرع"
-                    className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+                    className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer min-w-0 w-full truncate"
                   >
                     <option value={ALL_BRANCHES_ID}>كل الفروع ({branches.length})</option>
                     {branches.map((b) => (
@@ -2000,13 +1972,14 @@ function MainWorkspace({
               <button
                 type="button"
                 onClick={() => setOtherBranchesStockOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-semibold text-teal-800 cursor-pointer whitespace-nowrap"
+                className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-semibold text-teal-800 cursor-pointer whitespace-nowrap shrink-0"
                 title="عرض مخزون باقي الفروع"
               >
                 <Boxes className="w-3.5 h-3.5" />
                 <span>مخزون الفروع</span>
               </button>
             )}
+            <div className="hidden sm:block shrink-0">
             <BusinessActivitySwitcher
               businessType={shop.businessType}
               canChangeBusinessType={permissions.canChangeBusinessType}
@@ -2019,6 +1992,7 @@ function MainWorkspace({
               onReplaceDemoData={handleReplaceDemoCatalog}
               onOpenUpgradeModal={onOpenUpgradeModal}
             />
+            </div>
             <SyncStatusPopover
               onUnlinkCloud={handleExitWorkspace}
               accountEmail={user?.email || undefined}
@@ -2027,11 +2001,12 @@ function MainWorkspace({
               <button
                 type="button"
                 onClick={() => setIntercomOpen(true)}
-                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-semibold text-teal-900 cursor-pointer whitespace-nowrap"
+                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-semibold text-teal-900 cursor-pointer whitespace-nowrap shrink-0"
                 title="التواصل الصوتي والنصي المُعلن بين المالك والكاشير"
+                aria-label="تواصل"
               >
                 <Radio className="w-3.5 h-3.5 text-teal-700" />
-                <span className="hidden md:inline">تواصل</span>
+                <span className="hidden sm:inline">تواصل</span>
                 {intercom.unreadCount > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-none">
                     {intercom.unreadCount}
@@ -2050,7 +2025,7 @@ function MainWorkspace({
                   setStaffMgmtOpen(true);
                 }
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap shrink-0"
               title="المستخدم النشط حالياً"
             >
               <UserCheck className="w-3.5 h-3.5 text-sky-700" />
@@ -2059,13 +2034,25 @@ function MainWorkspace({
                 {actor.role}
               </span>
             </button>
+            {canOpenSettings && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
+                aria-label="الإعدادات"
+                title="الإعدادات"
+              >
+                <Settings className="w-5 h-5" />
+              </button>
+            )}
             {permissions.canViewSales && !isReadOnlyLicense && (
               <button
                 type="button"
                 onClick={() => handleSelectTab('sales')}
-                className="px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="px-2.5 sm:px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                فاتورة مبيعات جديدة
+                <span className="sm:hidden">+ فاتورة</span>
+                <span className="hidden sm:inline">فاتورة مبيعات جديدة</span>
               </button>
             )}
           </div>
@@ -2285,6 +2272,77 @@ function MainWorkspace({
                 </button>
               )}
             </div>
+          ) : homeOpen ? (
+            <section aria-label="أقسام البرنامج" className="no-print home-hero relative isolate overflow-hidden -mx-4 -mb-10 px-4 py-5 min-h-[calc(100dvh-8rem)] sm:mx-0 sm:mb-0 sm:rounded-3xl sm:px-6 shadow-lg">
+              <div aria-hidden="true" className="home-watermark pointer-events-none fixed inset-0 z-0 flex items-center justify-center">
+                <MersaaLogo variant="mark" monochrome size={440} className="-rotate-12" />
+              </div>
+              <div className="relative z-10">
+              <div className="flex items-center justify-center gap-4 py-2">
+                <div className="flex flex-col items-center gap-1 min-w-0">
+                  <MersaaLogo size={56} />
+                  <span className="text-xs font-bold text-[var(--home-heading)]">نشار مارك</span>
+                </div>
+                <span className="w-px self-stretch bg-white/25" aria-hidden="true" />
+                <div className="flex flex-col items-center gap-1 min-w-0">
+                  {shop.logoUrl ? (
+                    <img
+                      src={shop.logoUrl}
+                      alt=""
+                      className="w-14 h-14 rounded-2xl object-contain bg-white border border-[var(--app-border)]"
+                    />
+                  ) : (
+                    <span className="w-14 h-14 rounded-2xl bg-teal-700 text-white flex items-center justify-center font-display font-bold text-xl">
+                      {shop.shopName.trim().charAt(0) || 'م'}
+                    </span>
+                  )}
+                  <span className="text-xs font-bold text-[var(--home-heading)] truncate max-w-[10rem]">
+                    {shop.shopName}
+                  </span>
+                </div>
+              </div>
+              <div className="home-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 mt-4">
+                {tiles.map((item) => {
+                  const Icon =
+                    item.key === 'items'
+                      ? getBusinessTypeConfig(shop.businessType).icon
+                      : item.icon;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => handleSelectTab(item.key)}
+                      aria-current={activeTab === item.key ? 'page' : undefined}
+                      className="home-tile flex flex-col items-center justify-center gap-2.5 rounded-2xl px-3 py-6 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition cursor-pointer"
+                    >
+                      <span
+                        className="home-chip w-14 h-14 rounded-2xl flex items-center justify-center"
+                      >
+                        <Icon className="w-7 h-7" />
+                      </span>
+                      <span className="text-sm font-bold text-center leading-snug">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+                {canOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    className="home-tile flex flex-col items-center justify-center gap-2.5 rounded-2xl px-3 py-6 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition cursor-pointer"
+                  >
+                    <span className="home-chip w-14 h-14 rounded-2xl flex items-center justify-center">
+                      <Settings className="w-7 h-7" />
+                    </span>
+                    <span className="text-sm font-bold text-center leading-snug">
+                      الإعدادات
+                    </span>
+                  </button>
+                )}
+              </div>
+              </div>
+            </section>
           ) : (
             <>
               {activeTab === 'dashboard' && canAccessTab('dashboard', permissions) && (
