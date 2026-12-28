@@ -861,7 +861,7 @@ export function OwnerLicensePanel({
               <button
                 type="button"
                 onClick={() => openWhatsAppText(
-                  `كود تفعيل برنامج نشار (${generatedCode.record.codeType === 'full' ? 'كامل' : 'تجريبي'}):\n${generatedCode.code}\nالنشاط المرخص: ${formatAllowedActivitiesLabel(generatedCode.record.allowedActivities)}\nالوحدات: ${formatAllowedModulesLabel(normalizeAllowedModules(generatedCode.record.allowedModules))}\nالمدة: ${formatArabicDays(generatedCode.record.durationDays)}\nعدد الأجهزة: ${generatedCode.record.maxUses}\nعدد الفروع: ${generatedCode.record.maxBranches ?? 1}`,
+                  `كود تفعيل برنامج Nashar Group (${generatedCode.record.codeType === 'full' ? 'كامل' : 'تجريبي'}):\n${generatedCode.code}\nالنشاط المرخص: ${formatAllowedActivitiesLabel(generatedCode.record.allowedActivities)}\nالوحدات: ${formatAllowedModulesLabel(normalizeAllowedModules(generatedCode.record.allowedModules))}\nالمدة: ${formatArabicDays(generatedCode.record.durationDays)}\nعدد الأجهزة: ${generatedCode.record.maxUses}\nعدد الفروع: ${generatedCode.record.maxBranches ?? 1}`,
                 )}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
               >

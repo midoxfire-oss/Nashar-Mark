@@ -124,7 +124,7 @@ export function LicenseGateScreen({
         <div className="flex items-center gap-3">
           <MersaaLogo size={44} />
           <div>
-            <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 leading-tight">نشار</h1>
+            <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 leading-tight">Nashar Group</h1>
             <p className="text-xs text-slate-500 mt-0.5">نظام إدارة الأصناف ونقاط البيع — تفعيل وتراخيص التشغيل</p>
           </div>
         </div>

@@ -15,7 +15,7 @@ import {
   type StockMovementKind,
 } from '../types/shop';
 
-export const APP_BRAND_NAME = 'نشار';
+export const APP_BRAND_NAME = 'Nashar Group';
 export const APP_BRAND_SUBTITLE = 'إدارة الأصناف ونقاط البيع';
 export const CUSTOM_CATEGORY_SENTINEL = '__custom__';
 export const ACTIVITY_SWITCH_NOTICE =
