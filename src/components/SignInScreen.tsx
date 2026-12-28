@@ -150,7 +150,7 @@ export function SignInScreen({
               <div className="flex items-center gap-3">
                 <MersaaLogo size={42} />
                 <span className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap">
-                  نشار
+                  Nashar Group
                 </span>
               </div>
               {onLockLicense && (
@@ -315,7 +315,7 @@ export function SignInScreen({
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center p-8 text-slate-100 bg-gradient-to-br from-[#062128] via-[#0a2d36] to-[#0f172a]">
               <MersaaLogo size={68} variant="mark" className="text-white mb-4" />
-              <div className="font-display text-xl font-bold">نشار لإدارة الأصناف والمبيعات</div>
+              <div className="font-display text-xl font-bold">Nashar Group لإدارة الأصناف والمبيعات</div>
             </div>
           )}
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent flex items-end p-8">

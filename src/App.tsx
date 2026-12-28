@@ -2281,7 +2281,7 @@ function MainWorkspace({
               <div className="flex items-center justify-center gap-4 py-2">
                 <div className="flex flex-col items-center gap-1 min-w-0">
                   <MersaaLogo size={56} />
-                  <span className="text-xs font-bold text-[var(--home-heading)]">نشار مارك</span>
+                  <span className="text-xs font-bold text-[var(--home-heading)]">نشار مارك · Nashar Group</span>
                 </div>
                 <span className="w-px self-stretch bg-white/25" aria-hidden="true" />
                 <div className="flex flex-col items-center gap-1 min-w-0">

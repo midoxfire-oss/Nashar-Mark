@@ -378,7 +378,7 @@ export function OnboardingWizardModal({
         <div className="px-6 py-4 border-b border-slate-200 space-y-3">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-900">
-              معالج الإعداد الأولي — نشار
+              معالج الإعداد الأولي — Nashar Group
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               جهّز متجرك وأصنافك في 4 خطوات سريعة (تعيين رمز دخول المدير في الخطوة الثانية إلزامي
