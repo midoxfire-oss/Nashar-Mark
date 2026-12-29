@@ -380,6 +380,15 @@ export function TreasuryView({
 
   return (
     <div className="space-y-6">
+      <ChequesSection
+        uid={uid}
+        shop={shop}
+        cheques={cheques}
+        parties={parties}
+        canEdit={canEditTreasury}
+        branchContext={branchContext}
+      />
+
       {effectiveCurrencyFilter === 'all' && availableCurrencies.length > 1 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-start gap-2 text-xs text-amber-950">
           <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -457,15 +466,6 @@ export function TreasuryView({
           </div>
         </div>
       </div>
-
-      <ChequesSection
-        uid={uid}
-        shop={shop}
-        cheques={cheques}
-        parties={parties}
-        canEdit={canEditTreasury}
-        branchContext={branchContext}
-      />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {canEditTreasury && (
