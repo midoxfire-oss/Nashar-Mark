@@ -27,6 +27,11 @@ import {
   todayDateStr,
 } from '../../lib/format';
 import { getBusinessTypeConfig } from '../../lib/businessTypes';
+import {
+  CASH_SUPPLIER_NAME,
+  SUPPLIER_REQUIRED_ERROR,
+  resolvePurchaseSupplier,
+} from '../../lib/purchaseSupplier';
 import { findBarcodeMatches, parseScannedBarcode } from '../../lib/barcodeUtils';
 import {
   defaultQtyForUnit,
@@ -772,10 +777,13 @@ export function PurchasesView({
         return;
       }
     }
-    if (!supplierName.trim()) {
-      setErrorMsg(getBusinessTypeConfig(shop.businessType).supplierMissingError);
+    const resolvedSupplier = resolvePurchaseSupplier(supplierName, paymentMethod);
+    if (!resolvedSupplier.ok) {
+      setErrorMsg(resolvedSupplier.error);
+      document.getElementById('purchase-supplier-name')?.focus();
       return;
     }
+    const effectiveSupplierName = resolvedSupplier.supplierName;
 
     const rawDeposit = paidInput.trim() === '' ? 0 : parseNumberInput(paidInput);
     if (paymentMethod === 'آجل' && (!Number.isFinite(rawDeposit) || rawDeposit < 0)) {
@@ -849,7 +857,7 @@ export function PurchasesView({
             {
               invoiceNumber: customInvoiceNumber.trim(),
               supplierId: selectedSupplierId,
-              supplierName,
+              supplierName: effectiveSupplierName,
               supplierPhone,
               lines: builtLines,
               paymentMethod,
@@ -866,7 +874,7 @@ export function PurchasesView({
         : await createPurchaseInvoice(uid, {
             invoiceNumber: customInvoiceNumber.trim(),
             supplierId: selectedSupplierId,
-            supplierName,
+            supplierName: effectiveSupplierName,
             supplierPhone,
             lines: builtLines,
             paymentMethod,
@@ -1538,17 +1546,29 @@ export function PurchasesView({
                   {getBusinessTypeConfig(shop.businessType).supplierFieldLabel}
                 </label>
                 <input
+                  id="purchase-supplier-name"
                   type="text"
-                  required
+                  aria-invalid={!supplierName.trim() && paymentMethod !== 'نقدي'}
                   maxLength={SCHEMA_LIMITS.PARTY_NAME_MAX}
                   value={supplierName}
                   onChange={(e) => {
                     setSupplierName(e.target.value);
+                    setErrorMsg(null);
                     if (selectedSupplierId) setSelectedSupplierId('');
                   }}
                   placeholder={getBusinessTypeConfig(shop.businessType).supplierPlaceholder}
                   className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
                 />
+                {!supplierName.trim() &&
+                  (paymentMethod === 'نقدي' ? (
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      لو سيبت اسم المورد فاضي، هتتسجل الفاتورة النقدية باسم «{CASH_SUPPLIER_NAME}».
+                    </p>
+                  ) : (
+                    <p role="alert" className="mt-1.5 text-[11px] font-semibold text-red-700">
+                      {SUPPLIER_REQUIRED_ERROR}
+                    </p>
+                  ))}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -1657,6 +1677,23 @@ export function PurchasesView({
                   </span>
                 </div>
               </div>
+
+              {!supplierName.trim() && paymentMethod !== 'نقدي' && (
+                <p
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-red-50 border border-red-300 text-xs font-semibold text-red-700"
+                >
+                  {SUPPLIER_REQUIRED_ERROR}
+                </p>
+              )}
+              {errorMsg && (
+                <p
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+                >
+                  {errorMsg}
+                </p>
+              )}
 
               <button
                 type="submit"
