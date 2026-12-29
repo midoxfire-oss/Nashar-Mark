@@ -247,6 +247,11 @@ const sync = readFileSync(new URL('../src/services/localToCloudSync.ts', import.
 ok('local->cloud upload includes cheques', sync.includes("'cheques'"));
 const view = readFileSync(new URL('../src/components/views/TreasuryView.tsx', import.meta.url), 'utf8');
 ok('cheques section inside treasury (treasury permission)', view.includes('ChequesSection'));
+ok('cheques section at top of treasury (above balances, entry form, movements)',
+  view.indexOf('<ChequesSection') > 0 &&
+  view.indexOf('<ChequesSection') < view.indexOf('رصيد الخزينة الإجمالي') &&
+  view.indexOf('<ChequesSection') < view.indexOf('تسجيل حركة خزينة يدوية') &&
+  view.indexOf('<ChequesSection') < view.indexOf('دفتر حركات الخزينة'));
 const section = readFileSync(new URL('../src/components/ChequesSection.tsx', import.meta.url), 'utf8');
 ok('UI: bounce button shown on cleared cheque with clear Arabic labels + confirmation',
   section.includes('ارتجاع بعد التحصيل') && section.includes('ارتجاع بعد الصرف') &&
