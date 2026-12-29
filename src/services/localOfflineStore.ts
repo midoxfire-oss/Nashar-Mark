@@ -17,6 +17,14 @@ import {
 } from '../lib/staffAuth';
 import { computeSaleReversal } from '../lib/saleReversal';
 import {
+  computePurchaseReturn,
+  computeSaleReturn,
+  nextReturnNumber,
+  returnedTotalAbs,
+  returnsFor,
+  type ReturnLineRequest,
+} from '../lib/returns';
+import {
   computePurchaseReversal,
   validatePurchaseCancelStock,
   validatePurchaseEditStock,
@@ -253,8 +261,11 @@ export function planPartySettlement(params: {
         : `مبلغ السداد (${amount}) أكبر من المستحق لـ«${params.party.name}» (${outstanding}) بعملة التسوية وفي فرعها. لا يمكن سداد مبلغ أكبر من المتبقي، ولا تُقفل فواتير عملة أو فرع آخر بهذه التسوية.`,
     );
   }
+  const allDocs = params.isCollect ? params.sales : params.purchases;
+  const netRemaining = (inv: SaleInvoice | PurchaseInvoice) =>
+    roundMoney(inv.total - returnedTotalAbs(inv.id, allDocs) - inv.paidAmount);
   const invoices = (params.isCollect ? ledger.matchingSales : ledger.matchingPurchases)
-    .filter((inv) => roundMoney(inv.total - inv.paidAmount) > 0.005)
+    .filter((inv) => !inv.isReturn && netRemaining(inv) > 0.005)
     .sort(
       (a, b) =>
         (a.invoiceDate || '').localeCompare(b.invoiceDate || '') || a.id.localeCompare(b.id),
@@ -263,7 +274,7 @@ export function planPartySettlement(params: {
   let left = amount;
   for (const inv of invoices) {
     if (left <= 0.005) break;
-    const remaining = roundMoney(inv.total - inv.paidAmount);
+    const remaining = netRemaining(inv);
     const take = roundMoney(Math.min(left, remaining));
     if (take <= 0) continue;
     const newPaidAmount = roundMoney(inv.paidAmount + take);
@@ -271,7 +282,7 @@ export function planPartySettlement(params: {
       invoiceId: inv.id,
       amount: take,
       newPaidAmount,
-      newStatus: newPaidAmount >= roundMoney(inv.total) - 0.005 ? 'مكتملة' : 'آجل',
+      newStatus: newPaidAmount >= roundMoney(inv.total - returnedTotalAbs(inv.id, allDocs)) - 0.005 ? 'مكتملة' : 'آجل',
     });
     left = roundMoney(left - take);
   }
@@ -2305,6 +2316,8 @@ export function updateLocalSaleInvoice(
   const saleIdx = state.sales.findIndex((s) => s.id === saleId);
   if (saleIdx === -1) throw new Error('الفاتورة غير موجودة.');
   const current = state.sales[saleIdx];
+  if (current.isReturn) throw new Error('لا يمكن تعديل مستند مرتجع مبيعات.');
+  if (returnsFor(current.id, state.sales).length > 0) throw new Error('لا يمكن تعديل فاتورة عليها مرتجعات؛ المرتجع مرتبط بكمياتها وأسعارها الأصلية.');
   if (current.status === 'ملغاة') throw new Error('لا يمكن تعديل فاتورة ملغاة.');
   const lockedCurr = findLockedClosingForDate(current.invoiceDate, state.closings);
   if (lockedCurr) throw new Error(formatLockedPeriodError(lockedCurr.toDate));
@@ -2651,8 +2664,9 @@ export function collectLocalSalePayment(
   const idx = state.sales.findIndex((s) => s.id === sale.id);
   if (idx === -1) throw new Error('الفاتورة غير موجودة.');
   const current = state.sales[idx];
+  if (current.isReturn) throw new Error('مستند المرتجع لا يُحصَّل منه؛ التحصيل يكون على الفاتورة الأصلية.');
   if (current.status === 'ملغاة') throw new Error('لا يمكن تحصيل فاتورة ملغاة.');
-  const remaining = roundMoney(Math.max(0, current.total - current.paidAmount));
+  const remaining = roundMoney(Math.max(0, current.total - returnedTotalAbs(current.id, state.sales) - current.paidAmount));
   const commission = options?.platformSettlement ? roundMoney(Math.max(0, current.deliveryCommissionAmount || 0)) : 0;
   if (options?.platformSettlement && commission <= 0) throw new Error('تسوية المنصة تتطلب عمولة توصيل أكبر من صفر.');
   if (remaining <= 0.001) throw new Error('هذه الفاتورة مسددة بالكامل؛ لا يمكن تسويتها مرة أخرى.');
@@ -2734,6 +2748,10 @@ export function cancelLocalSaleInvoice(sale: SaleInvoice, actor?: AuditActor, op
   const idx = state.sales.findIndex((s) => s.id === sale.id);
   if (idx === -1) throw new Error('الفاتورة غير موجودة.');
   const current = state.sales[idx];
+  if (current.isReturn) throw new Error('لا يمكن إلغاء مستند مرتجع مبيعات.');
+  if (returnsFor(current.id, state.sales).length > 0) {
+    throw new Error('لا يمكن إلغاء فاتورة عليها مرتجعات؛ أكمل الإرجاع بمرتجع مبيعات بدلاً من الإلغاء حتى لا يتضاعف رد المخزون والمال.');
+  }
   if (current.status === 'ملغاة') return;
   const locked = findLockedClosingForDate(current.invoiceDate, state.closings);
   if (locked) throw new Error(formatLockedPeriodError(locked.toDate));
@@ -3043,6 +3061,8 @@ export function updateLocalPurchaseInvoice(
   const purIdx = state.purchases.findIndex((p) => p.id === purchaseId);
   if (purIdx === -1) throw new Error('فاتورة الشراء غير موجودة.');
   const current = state.purchases[purIdx];
+  if (current.isReturn) throw new Error('لا يمكن تعديل مستند مرتجع مشتريات.');
+  if (returnsFor(current.id, state.purchases).length > 0) throw new Error('لا يمكن تعديل فاتورة عليها مرتجعات؛ المرتجع مرتبط بكمياتها وأسعارها الأصلية.');
   if (current.status === 'ملغاة') throw new Error('لا يمكن تعديل فاتورة شراء ملغاة.');
   const lockedCurr = findLockedClosingForDate(current.invoiceDate, state.closings);
   if (lockedCurr) throw new Error(formatLockedPeriodError(lockedCurr.toDate));
@@ -3264,8 +3284,9 @@ export function payLocalPurchaseBalance(
   const idx = state.purchases.findIndex((p) => p.id === purchase.id);
   if (idx === -1) throw new Error('فاتورة الشراء غير موجودة.');
   const current = state.purchases[idx];
+  if (current.isReturn) throw new Error('مستند المرتجع لا يُسدَّد؛ السداد يكون على الفاتورة الأصلية.');
   if (current.status === 'ملغاة') throw new Error('لا يمكن سداد فاتورة ملغاة.');
-  const remaining = roundMoney(Math.max(0, current.total - current.paidAmount));
+  const remaining = roundMoney(Math.max(0, current.total - returnedTotalAbs(current.id, state.purchases) - current.paidAmount));
   const pay = assertCollectionWithinRemaining(amountToPay, remaining, 'مبلغ السداد');
 
   const newPaid = roundMoney(current.paidAmount + pay);
@@ -3312,6 +3333,10 @@ export function cancelLocalPurchaseInvoice(
   const idx = state.purchases.findIndex((p) => p.id === purchase.id);
   if (idx === -1) throw new Error('فاتورة الشراء غير موجودة.');
   const current = state.purchases[idx];
+  if (current.isReturn) throw new Error('لا يمكن إلغاء مستند مرتجع مشتريات.');
+  if (returnsFor(current.id, state.purchases).length > 0) {
+    throw new Error('لا يمكن إلغاء فاتورة عليها مرتجعات؛ أكمل الإرجاع بمرتجع مشتريات بدلاً من الإلغاء حتى لا يتضاعف خصم المخزون والمال.');
+  }
   if (current.status === 'ملغاة') return;
   const locked = findLockedClosingForDate(current.invoiceDate, state.closings);
   if (locked) throw new Error(formatLockedPeriodError(locked.toDate));
@@ -3402,6 +3427,245 @@ export function cancelLocalPurchaseInvoice(
   });
 
   saveState(state);
+}
+
+
+export interface LocalReturnResult {
+  returnId: string;
+  returnNumber: string;
+  refund: number;
+  balanceReduction: number;
+  totalAbs: number;
+}
+
+/**
+ * Local sales return. Direct-line stock is restored here; FEFO batches and
+ * recipe-ingredient stock are restored by the caller first
+ * (restoreBatchesForCancelledSale with a partial cap), mirroring cancel.
+ */
+export function createLocalSaleReturn(params: {
+  saleId: string;
+  lines: ReturnLineRequest[];
+  reason?: string;
+  refundMethod?: PaymentMethod;
+  shiftId?: string;
+  actor?: AuditActor;
+  returnId?: string;
+  returnNumber?: string;
+}): LocalReturnResult {
+  assertNotReadOnly();
+  const state = loadState();
+  const ts = nowTs();
+  const current = state.sales.find((x) => x.id === params.saleId);
+  if (!current) throw new Error('الفاتورة الأصلية غير موجودة.');
+  const existing = returnsFor(current.id, state.sales);
+  const comp = computeSaleReturn(current, existing, params.lines);
+  const branchId = current.branchId && isConcreteBranchId(current.branchId)
+    ? current.branchId : MAIN_BRANCH_ID;
+
+  // Validate resulting stock (fractional piece guard) before any mutation.
+  const restoreMap = new Map<string, number>();
+  for (const line of comp.lines) {
+    const catalog = state.items.find((i) => i.id === line.itemId);
+    if (line.skipStock || catalog?.itemKind === 'طبق بيع') continue;
+    restoreMap.set(line.itemId, roundQty((restoreMap.get(line.itemId) || 0) + line.qty));
+  }
+  assertCancelDoesNotCreateFractionalStock(
+    [...restoreMap.entries()].flatMap(([itemId, addQty]) => {
+      const item = state.items.find((i) => i.id === itemId);
+      return item ? [{
+        itemName: item.name, unit: item.unit,
+        prevQty: getLocalBranchStockQty(state, branchId, item), deltaQty: addQty,
+      }] : [];
+    }),
+    'مرتجع المبيعات',
+  );
+  for (const [itemId, addQty] of restoreMap.entries()) {
+    const item = state.items.find((i) => i.id === itemId);
+    if (!item) continue;
+    setLocalBranchStockQty(state, branchId, item,
+      roundQty(getLocalBranchStockQty(state, branchId, item) + addQty), ts);
+  }
+
+  const returnId = params.returnId || generateId('sret');
+  const returnNumber = params.returnNumber || nextReturnNumber('SR', state.sales);
+  const currency = clampStr(current.currency || state.shop.currency || 'ج.م', SCHEMA_LIMITS.CURRENCY_MAX) || 'ج.م';
+  state.sales.push({
+    id: returnId,
+    ownerId: LOCAL_OFFLINE_UID,
+    invoiceNumber: returnNumber,
+    ...(current.customerId ? { customerId: current.customerId } : {}),
+    customerName: current.customerName,
+    customerPhone: current.customerPhone,
+    items: comp.lines,
+    subtotal: comp.subtotal,
+    serviceFee: comp.serviceFee,
+    discount: comp.discount,
+    total: comp.total,
+    totalCost: comp.totalCost,
+    paidAmount: comp.paidAmount,
+    paymentMethod: comp.refund > 0 ? (params.refundMethod || 'نقدي') : 'آجل',
+    status: 'مكتملة',
+    notes: clampStr(params.reason || `مرتجع من فاتورة ${current.invoiceNumber}`, SCHEMA_LIMITS.NOTES_MAX),
+    invoiceDate: todayDateStr(),
+    branchId,
+    ...(params.shiftId ? { shiftId: clampStr(params.shiftId, 128) } : { noShift: true }),
+    subtotalBeforeTax: comp.subtotalBeforeTax,
+    taxAmount: comp.taxAmount,
+    ...(current.taxRate !== undefined ? { taxRate: current.taxRate } : {}),
+    ...(current.taxInclusive !== undefined ? { taxInclusive: current.taxInclusive } : {}),
+    deliveryFee: comp.deliveryFee,
+    currency,
+    ...(current.market ? { market: current.market } : {}),
+    isReturn: true,
+    originalInvoiceId: current.id,
+    originalInvoiceNumber: current.invoiceNumber,
+    createdIso: new Date().toISOString(),
+    ...(params.actor?.name ? { cashierName: clampStr(params.actor.name, SCHEMA_LIMITS.STAFF_NAME_MAX) } : {}),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  if (comp.refund > 0) {
+    state.treasury.push({
+      id: generateId('tx'),
+      ownerId: LOCAL_OFFLINE_UID,
+      branchId,
+      type: 'منصرف',
+      category: 'استرداد',
+      amount: comp.refund,
+      description: clampStr(`مرتجع مبيعات ${returnNumber} من فاتورة ${current.invoiceNumber} - ${current.customerName}`, SCHEMA_LIMITS.TX_DESC_MAX),
+      referenceType: 'sale',
+      referenceId: returnId,
+      txDate: todayDateStr(),
+      ...(params.shiftId ? { shiftId: clampStr(params.shiftId, 128) } : {}),
+      currency,
+      paymentMethod: params.refundMethod || 'نقدي',
+      createdAt: ts,
+    });
+  }
+  pushLocalAuditLog(state, ts, {
+    actor: params.actor,
+    branchId,
+    action: 'إلغاء',
+    entityType: 'فاتورة مبيعات',
+    entityId: returnId,
+    entityLabel: `${returnNumber} — مرتجع من ${current.invoiceNumber}`,
+    details: `مرتجع مبيعات بقيمة ${Math.abs(comp.total)} (رد نقدي/بنكي ${comp.refund} وتخفيض مستحق ${comp.receivableReduction}) واسترجاع الكميات للمخزون`,
+  });
+  saveState(state);
+  return {
+    returnId, returnNumber, refund: comp.refund,
+    balanceReduction: comp.receivableReduction, totalAbs: Math.abs(comp.total),
+  };
+}
+
+/**
+ * Local purchase return. Stock is deducted here after the caller deducted
+ * the original purchase's FEFO batches; stock sufficiency is validated
+ * before any mutation in this function too.
+ */
+export function createLocalPurchaseReturn(params: {
+  purchaseId: string;
+  lines: ReturnLineRequest[];
+  reason?: string;
+  refundMethod?: PaymentMethod;
+  actor?: AuditActor;
+  returnId?: string;
+  returnNumber?: string;
+}): LocalReturnResult {
+  assertNotReadOnly();
+  const state = loadState();
+  const ts = nowTs();
+  const current = state.purchases.find((x) => x.id === params.purchaseId);
+  if (!current) throw new Error('فاتورة الشراء الأصلية غير موجودة.');
+  const existing = returnsFor(current.id, state.purchases);
+  const comp = computePurchaseReturn(current, existing, params.lines);
+  const branchId = current.branchId && isConcreteBranchId(current.branchId)
+    ? current.branchId : MAIN_BRANCH_ID;
+
+  const stockChecks = [];
+  const pieceChanges = [];
+  for (const [itemId, subQty] of comp.qtyByItem.entries()) {
+    const item = state.items.find((i) => i.id === itemId);
+    if (!item) {
+      throw new Error('أحد أصناف المرتجع غير موجود بالمخزون الحالي؛ لا يمكن إرجاعه. لم يتم حفظ أي شيء.');
+    }
+    const prevQty = getLocalBranchStockQty(state, branchId, item);
+    stockChecks.push({ itemId, itemName: item.name, requiredQty: subQty, availableQty: prevQty });
+    pieceChanges.push({ itemName: item.name, unit: item.unit, prevQty, deltaQty: -subQty });
+  }
+  assertCancelDoesNotCreateFractionalStock(pieceChanges, 'مرتجع المشتريات');
+  const stockCheck = validatePurchaseCancelStock(stockChecks);
+  if (!stockCheck.ok) {
+    throw new Error(stockCheck.message.replace('إلغاء فاتورة الشراء', 'مرتجع المشتريات'));
+  }
+  for (const [itemId, subQty] of comp.qtyByItem.entries()) {
+    const item = state.items.find((i) => i.id === itemId)!;
+    setLocalBranchStockQty(state, branchId, item,
+      roundQty(getLocalBranchStockQty(state, branchId, item) - subQty), ts);
+  }
+
+  const returnId = params.returnId || generateId('pret');
+  const returnNumber = params.returnNumber || nextReturnNumber('PR', state.purchases);
+  const currency = clampStr(current.currency || state.shop.currency || 'ج.م', SCHEMA_LIMITS.CURRENCY_MAX) || 'ج.م';
+  state.purchases.push({
+    id: returnId,
+    ownerId: LOCAL_OFFLINE_UID,
+    invoiceNumber: returnNumber,
+    ...(current.supplierId ? { supplierId: current.supplierId } : {}),
+    supplierName: current.supplierName,
+    supplierPhone: current.supplierPhone,
+    items: comp.lines,
+    total: comp.total,
+    paidAmount: comp.paidAmount,
+    paymentMethod: comp.refund > 0 ? (params.refundMethod || 'نقدي') : 'آجل',
+    status: 'مكتملة',
+    notes: clampStr(params.reason || `مرتجع من فاتورة ${current.invoiceNumber}`, SCHEMA_LIMITS.NOTES_MAX),
+    invoiceDate: todayDateStr(),
+    branchId,
+    subtotalBeforeTax: comp.subtotalBeforeTax,
+    taxAmount: comp.taxAmount,
+    ...(current.taxRate !== undefined ? { taxRate: current.taxRate } : {}),
+    ...(current.taxInclusive !== undefined ? { taxInclusive: current.taxInclusive } : {}),
+    currency,
+    ...(current.market ? { market: current.market } : {}),
+    isReturn: true,
+    originalInvoiceId: current.id,
+    originalInvoiceNumber: current.invoiceNumber,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  if (comp.refund > 0) {
+    state.treasury.push({
+      id: generateId('tx'),
+      ownerId: LOCAL_OFFLINE_UID,
+      branchId,
+      type: 'وارد',
+      category: 'استرداد',
+      amount: comp.refund,
+      description: clampStr(`مرتجع مشتريات ${returnNumber} من فاتورة ${current.invoiceNumber} - ${current.supplierName}`, SCHEMA_LIMITS.TX_DESC_MAX),
+      referenceType: 'purchase',
+      referenceId: returnId,
+      txDate: todayDateStr(),
+      currency,
+      paymentMethod: params.refundMethod || 'نقدي',
+      createdAt: ts,
+    });
+  }
+  pushLocalAuditLog(state, ts, {
+    actor: params.actor,
+    branchId,
+    action: 'إلغاء',
+    entityType: 'فاتورة مشتريات',
+    entityId: returnId,
+    entityLabel: `${returnNumber} — مرتجع من ${current.invoiceNumber}`,
+    details: `مرتجع مشتريات بقيمة ${Math.abs(comp.total)} (استرداد ${comp.refund} وتخفيض مستحق للمورد ${comp.payableReduction}) وخصم الكميات من المخزون`,
+  });
+  saveState(state);
+  return {
+    returnId, returnNumber, refund: comp.refund,
+    balanceReduction: comp.payableReduction, totalAbs: Math.abs(comp.total),
+  };
 }
 
 export function addLocalManualTreasuryTx(payload: {
@@ -3803,12 +4067,19 @@ export function buildLocalShopRestoreBundle(
   const validOrderTypes: OrderType[] = ['صالة', 'سفري', 'توصيل', 'مباشر'];
   const nextSales: SaleInvoice[] = [];
   const seenSaleIds = new Set<string>();
+  const restoredSaleIdMap = new Map<string, string>();
   for (const rawSale of backup.sales || []) {
     if (!rawSale || typeof rawSale !== 'object') continue;
     if (!Array.isArray(rawSale.items) || rawSale.items.length === 0) continue;
     let id = cleanId(rawSale.id, 'sale');
     if (seenSaleIds.has(id)) id = generateId('sale');
     seenSaleIds.add(id);
+    if (rawSale.id) restoredSaleIdMap.set(String(rawSale.id), id);
+    const saleIsReturn = rawSale.isReturn === true;
+    const saleMoney = (v: unknown) => {
+      const n = roundMoney(Number(v) || 0);
+      return saleIsReturn ? Math.max(-10000000, Math.min(0, n)) : Math.max(0, n);
+    };
     const rawCur = clampStr(String(rawSale.currency || ''), SCHEMA_LIMITS.CURRENCY_MAX);
     const rawMkt: MarketCode | undefined =
       rawSale.market === 'EG' || rawSale.market === 'SA' || rawSale.market === 'OTHER'
@@ -3825,12 +4096,12 @@ export function buildLocalShopRestoreBundle(
       customerName: clampStr(String(rawSale.customerName || ''), SCHEMA_LIMITS.PARTY_NAME_MAX) || 'عميل نقدي',
       customerPhone: clampStr(String(rawSale.customerPhone || ''), SCHEMA_LIMITS.PHONE_MAX),
       items: rawSale.items.slice(0, SCHEMA_LIMITS.MAX_INVOICE_LINES),
-      subtotal: roundMoney(Math.max(0, Number(rawSale.subtotal) || 0)),
-      serviceFee: roundMoney(Math.max(0, Number(rawSale.serviceFee) || 0)),
-      discount: roundMoney(Math.max(0, Number(rawSale.discount) || 0)),
-      total: roundMoney(Math.max(0, Number(rawSale.total) || 0)),
-      totalCost: roundMoney(Math.max(0, Number(rawSale.totalCost) || 0)),
-      paidAmount: roundMoney(Math.max(0, Number(rawSale.paidAmount) || 0)),
+      subtotal: saleMoney(rawSale.subtotal),
+      serviceFee: saleMoney(rawSale.serviceFee),
+      discount: saleMoney(rawSale.discount),
+      total: saleMoney(rawSale.total),
+      totalCost: saleMoney(rawSale.totalCost),
+      paidAmount: saleMoney(rawSale.paidAmount),
       paymentMethod: PAYMENT_METHODS.includes(rawSale.paymentMethod) ? rawSale.paymentMethod : 'نقدي',
       status: rawSale.status === 'ملغاة' ? 'ملغاة' : rawSale.status === 'آجل' ? 'آجل' : 'مكتملة',
       notes: clampStr(String(rawSale.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
@@ -3839,15 +4110,15 @@ export function buildLocalShopRestoreBundle(
       ...(validOrderTypes.includes(rawSale.orderType as OrderType) ? { orderType: rawSale.orderType } : {}),
       ...(rawSale.tableName !== undefined ? { tableName: clampStr(String(rawSale.tableName), 60) } : {}),
       ...(rawSale.subtotalBeforeTax !== undefined
-        ? { subtotalBeforeTax: roundMoney(Math.max(0, Number(rawSale.subtotalBeforeTax) || 0)) }
+        ? { subtotalBeforeTax: saleMoney(rawSale.subtotalBeforeTax) }
         : {}),
-      ...(rawSale.taxAmount !== undefined ? { taxAmount: roundMoney(Math.max(0, Number(rawSale.taxAmount) || 0)) } : {}),
+      ...(rawSale.taxAmount !== undefined ? { taxAmount: saleMoney(rawSale.taxAmount) } : {}),
       ...(rawSale.taxRate !== undefined
         ? { taxRate: roundMoney(Math.max(0, Math.min(50, Number(rawSale.taxRate) || 0))) }
         : {}),
       ...(rawSale.taxInclusive !== undefined ? { taxInclusive: Boolean(rawSale.taxInclusive) } : {}),
       ...(rawSale.deliveryFee !== undefined
-        ? { deliveryFee: roundMoney(Math.max(0, Number(rawSale.deliveryFee) || 0)) }
+        ? { deliveryFee: saleMoney(rawSale.deliveryFee) }
         : {}),
       ...(rawSale.deliveryPlatformName !== undefined
         ? { deliveryPlatformName: clampStr(String(rawSale.deliveryPlatformName || ''), 40) }
@@ -3902,12 +4173,25 @@ export function buildLocalShopRestoreBundle(
       ...(rawSale.etaResponseMessage
         ? { etaResponseMessage: clampStr(String(rawSale.etaResponseMessage), 300) }
         : {}),
+      ...(saleIsReturn
+        ? {
+            isReturn: true,
+            originalInvoiceId: clampStr(String(rawSale.originalInvoiceId || ''), 128),
+            originalInvoiceNumber: clampStr(String(rawSale.originalInvoiceNumber || ''), 40),
+          }
+        : {}),
       createdAt: ts,
       updatedAt: ts,
     });
   }
 
+  for (const sale of nextSales) {
+    if (sale.isReturn && sale.originalInvoiceId) {
+      sale.originalInvoiceId = restoredSaleIdMap.get(sale.originalInvoiceId) || sale.originalInvoiceId;
+    }
+  }
   const nextPurchases: PurchaseInvoice[] = [];
+  const restoredPurchaseIdMap = new Map<string, string>();
   const seenPurIds = new Set<string>();
   for (const rawPur of backup.purchases || []) {
     if (!rawPur || typeof rawPur !== 'object') continue;
@@ -3915,6 +4199,12 @@ export function buildLocalShopRestoreBundle(
     let id = cleanId(rawPur.id, 'pur');
     if (seenPurIds.has(id)) id = generateId('pur');
     seenPurIds.add(id);
+    if (rawPur.id) restoredPurchaseIdMap.set(String(rawPur.id), id);
+    const purIsReturn = rawPur.isReturn === true;
+    const purMoney = (v: unknown) => {
+      const n = roundMoney(Number(v) || 0);
+      return purIsReturn ? Math.max(-10000000, Math.min(0, n)) : Math.max(0, n);
+    };
     const rawCur = clampStr(String(rawPur.currency || ''), SCHEMA_LIMITS.CURRENCY_MAX);
     const rawMkt: MarketCode | undefined =
       rawPur.market === 'EG' || rawPur.market === 'SA' || rawPur.market === 'OTHER'
@@ -3931,25 +4221,37 @@ export function buildLocalShopRestoreBundle(
       supplierName: clampStr(String(rawPur.supplierName || ''), SCHEMA_LIMITS.PARTY_NAME_MAX) || 'مورد',
       supplierPhone: clampStr(String(rawPur.supplierPhone || ''), SCHEMA_LIMITS.PHONE_MAX),
       items: rawPur.items.slice(0, SCHEMA_LIMITS.MAX_INVOICE_LINES),
-      total: roundMoney(Math.max(0, Number(rawPur.total) || 0)),
-      paidAmount: roundMoney(Math.max(0, Number(rawPur.paidAmount) || 0)),
+      total: purMoney(rawPur.total),
+      paidAmount: purMoney(rawPur.paidAmount),
       paymentMethod: PAYMENT_METHODS.includes(rawPur.paymentMethod) ? rawPur.paymentMethod : 'نقدي',
       status: rawPur.status === 'ملغاة' ? 'ملغاة' : rawPur.status === 'آجل' ? 'آجل' : 'مكتملة',
       notes: clampStr(String(rawPur.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
       invoiceDate: cleanDate(rawPur.invoiceDate),
       ...(rawPur.subtotalBeforeTax !== undefined
-        ? { subtotalBeforeTax: roundMoney(Math.max(0, Number(rawPur.subtotalBeforeTax) || 0)) }
+        ? { subtotalBeforeTax: purMoney(rawPur.subtotalBeforeTax) }
         : {}),
-      ...(rawPur.taxAmount !== undefined ? { taxAmount: roundMoney(Math.max(0, Number(rawPur.taxAmount) || 0)) } : {}),
+      ...(rawPur.taxAmount !== undefined ? { taxAmount: purMoney(rawPur.taxAmount) } : {}),
       ...(rawPur.taxRate !== undefined
         ? { taxRate: roundMoney(Math.max(0, Math.min(50, Number(rawPur.taxRate) || 0))) }
         : {}),
       ...(rawPur.taxInclusive !== undefined ? { taxInclusive: Boolean(rawPur.taxInclusive) } : {}),
       ...(rawCur ? { currency: rawCur } : {}),
       ...(rawMkt ? { market: rawMkt } : {}),
+      ...(purIsReturn
+        ? {
+            isReturn: true,
+            originalInvoiceId: clampStr(String(rawPur.originalInvoiceId || ''), 128),
+            originalInvoiceNumber: clampStr(String(rawPur.originalInvoiceNumber || ''), 40),
+          }
+        : {}),
       createdAt: ts,
       updatedAt: ts,
     });
+  }
+  for (const pur of nextPurchases) {
+    if (pur.isReturn && pur.originalInvoiceId) {
+      pur.originalInvoiceId = restoredPurchaseIdMap.get(pur.originalInvoiceId) || pur.originalInvoiceId;
+    }
   }
 
   const restoreSaleCurMap = new Map<string, string>();

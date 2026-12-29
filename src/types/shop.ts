@@ -359,6 +359,8 @@ export interface SaleLineItem {
   sizeMultiplier?: number;
   taxExempt?: boolean;
   skipStock?: boolean;
+  /** On a return document: index of the returned line in the original invoice. */
+  originalLineIndex?: number;
   grossWeight?: number;
   tareWeight?: number;
   netWeight?: number;
@@ -408,6 +410,11 @@ export interface SaleInvoice {
   sellerAddress?: string;
   sellerTaxNumber?: string;
   cashierName?: string;
+  /** Return document (مرتجع مبيعات SR-####): amounts are negative so every
+   *  existing total/balance/report nets against the original invoice. */
+  isReturn?: boolean;
+  originalInvoiceId?: string;
+  originalInvoiceNumber?: string;
   overrideReason?: string;
   approvedByName?: string;
   createdIso?: string;
@@ -429,6 +436,8 @@ export interface PurchaseLineItem {
   unitCost: number;
   lineTotal: number;
   expiryDate?: string;
+  /** On a return document: index of the returned line in the original invoice. */
+  originalLineIndex?: number;
 }
 
 export interface PurchaseInvoice {
@@ -452,6 +461,11 @@ export interface PurchaseInvoice {
   taxInclusive?: boolean;
   currency?: string;
   market?: MarketCode;
+  /** Return document (مرتجع مشتريات PR-####): amounts are negative so every
+   *  existing total/balance/report nets against the original invoice. */
+  isReturn?: boolean;
+  originalInvoiceId?: string;
+  originalInvoiceNumber?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

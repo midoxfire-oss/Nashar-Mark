@@ -16,6 +16,7 @@ import {
   Search,
   ShoppingCart,
   Trash2,
+  Undo2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -61,8 +62,11 @@ import {
   cancelSaleInvoice,
   collectSalePayment,
   createSaleInvoice,
+  createSaleReturn,
   updateSaleInvoice,
 } from '../../services/shopService';
+import { ReturnInvoiceModal } from '../ReturnInvoiceModal';
+import { returnedTotalAbs, returnsFor, type ReturnLineRequest } from '../../lib/returns';
 import {
   PAYMENT_METHODS,
   SCHEMA_LIMITS,
@@ -268,6 +272,8 @@ export function SalesView({
   const [platformSettlement, setPlatformSettlement] = useState(false);
   const [collectError, setCollectError] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [returnSale, setReturnSale] = useState<SaleInvoice | null>(null);
+  const [returnError, setReturnError] = useState<string | null>(null);
   const [editingSale, setEditingSale] = useState<SaleInvoice | null>(null);
   const [voiceOrderOpen, setVoiceOrderOpen] = useState(false);
 
@@ -422,7 +428,10 @@ export function SalesView({
   }
 
   function getEffectiveRemaining(sale: SaleInvoice): number {
-    return roundMoney(Math.max(0, sale.total - getEffectivePaid(sale)));
+    if (sale.isReturn) return 0;
+    return roundMoney(
+      Math.max(0, sale.total - returnedTotalAbs(sale.id, sales) - getEffectivePaid(sale)),
+    );
   }
 
   function getEffectiveStatus(sale: SaleInvoice): SaleInvoice['status'] {
@@ -1679,6 +1688,39 @@ export function SalesView({
     }
   }
 
+  async function handleSaleReturn(
+    lines: ReturnLineRequest[],
+    reason: string,
+    refundMethod: PaymentMethod,
+  ) {
+    if (!returnSale || !permissions.canCancelInvoices) return;
+    setSubmitting(true);
+    setReturnError(null);
+    try {
+      const result = await createSaleReturn(uid, {
+        saleId: returnSale.id,
+        lines,
+        reason,
+        refundMethod,
+        shiftId: activeShift?.id,
+        actor,
+      });
+      setReturnSale(null);
+      setSuccessMsg(
+        `تم حفظ مرتجع المبيعات ${result.returnNumber} بقيمة ${formatMoney(result.totalAbs, returnSale.currency || shop.currency)} من فاتورة ${returnSale.invoiceNumber}` +
+          (result.refund > 0 ? `، ورُد ${formatMoney(result.refund, returnSale.currency || shop.currency)} للعميل` : '') +
+          (result.balanceReduction > 0
+            ? `، وخُصم ${formatMoney(result.balanceReduction, returnSale.currency || shop.currency)} من مستحقه الآجل`
+            : '') +
+          '، ورجعت الكميات للمخزون.',
+      );
+    } catch (err) {
+      setReturnError(arabicErrorMessage(err, 'تعذر حفظ مرتجع المبيعات. حاول مرة أخرى.'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-4 flex-wrap">
@@ -2544,6 +2586,11 @@ export function SalesView({
                           <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span>{sale.invoiceNumber}</span>
+                              {sale.isReturn && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-sans text-[10px] font-semibold">
+                                  مرتجع من {sale.originalInvoiceNumber || 'فاتورة أصلية'}
+                                </span>
+                              )}
                               {isLocked && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-sans text-[10px] font-semibold">
                                   <Lock className="w-2.5 h-2.5" />
@@ -2620,7 +2667,7 @@ export function SalesView({
                               >
                                 <Printer className="w-4 h-4" />
                               </button>
-                              {sale.status !== 'ملغاة' && canEditSales && (
+                              {sale.status !== 'ملغاة' && !sale.isReturn && canEditSales && (
                                 <button
                                   type="button"
                                   disabled={isLocked}
@@ -2631,7 +2678,7 @@ export function SalesView({
                                   <Edit3 className="w-4 h-4" />
                                 </button>
                               )}
-                              {effectiveStatus === 'آجل' && remaining > 0.001 && canCollect && (
+                              {effectiveStatus === 'آجل' && remaining > 0.001 && !sale.isReturn && canCollect && (
                                 <button
                                   type="button"
                                   title="تحصيل المبلغ المتبقي"
@@ -2644,7 +2691,20 @@ export function SalesView({
                                   <Wallet className="w-4 h-4" />
                                 </button>
                               )}
-                              {sale.status !== 'ملغاة' &&
+                              {sale.status !== 'ملغاة' && !sale.isReturn && permissions.canCancelInvoices && (
+                                <button
+                                  type="button"
+                                  title="مرتجع مبيعات (جزئي أو كامل)"
+                                  onClick={() => {
+                                    setReturnSale(sale);
+                                    setReturnError(null);
+                                  }}
+                                  className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Undo2 className="w-4 h-4" />
+                                </button>
+                              )}
+                              {sale.status !== 'ملغاة' && !sale.isReturn &&
                                 permissions.canCancelInvoices &&
                                 (confirmCancelId === sale.id && !isLocked ? (
                                   <button
@@ -2681,6 +2741,19 @@ export function SalesView({
             )}
           </div>
         </div>
+      )}
+
+      {returnSale && (
+        <ReturnInvoiceModal
+          kind="sale"
+          original={sales.find((x) => x.id === returnSale.id) || returnSale}
+          existingReturns={returnsFor(returnSale.id, sales)}
+          currency={returnSale.currency || shop.currency}
+          submitting={submitting}
+          error={returnError}
+          onClose={() => setReturnSale(null)}
+          onSubmit={handleSaleReturn}
+        />
       )}
 
       {receiptSale && (

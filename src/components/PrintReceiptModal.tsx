@@ -81,7 +81,7 @@ export function PrintReceiptModal({
   const taxAmount = typeof sale.taxAmount === 'number' ? sale.taxAmount : 0;
   const taxRate = hasTaxSnapshot ? sale.taxRate! : 0;
   const taxInclusive = sale.taxInclusive !== undefined ? sale.taxInclusive : true;
-  const showTax = taxAmount > 0 || (hasTaxSnapshot && taxRate > 0);
+  const showTax = taxAmount !== 0 || (hasTaxSnapshot && taxRate > 0);
   const subtotalBeforeTax =
     typeof sale.subtotalBeforeTax === 'number'
       ? sale.subtotalBeforeTax
@@ -99,7 +99,7 @@ export function PrintReceiptModal({
       : ''
   }`;
   const invMarket: MarketCode = resolveInvoiceMarket(sale, taxCfg.market);
-  const invoiceTitle = showTax ? MARKET_PRESETS[invMarket].invoiceTitle : 'فاتورة مبيعات';
+  const invoiceTitle = sale.isReturn ? 'مرتجع مبيعات' : showTax ? MARKET_PRESETS[invMarket].invoiceTitle : 'فاتورة مبيعات';
   // Header shows the shop's current name+logo (renaming in settings must
   // reflect on the invoice); tax number still comes from the sale snapshot.
   const sellerName = (shop.shopName || '').trim() || (sale.sellerName || '').trim();
@@ -117,7 +117,7 @@ export function PrintReceiptModal({
   // snapshot, so their legitimate 0.00 VAT QR still prints.
   const qrSellerName = (sale.sellerName || '').trim() || sellerName;
   const qrValue =
-    invMarket === 'SA' && sellerTaxNumber.trim() && (taxAmount > 0 || (hasTaxSnapshot && taxRate > 0))
+    invMarket === 'SA' && sellerTaxNumber.trim() && (taxAmount !== 0 || (hasTaxSnapshot && taxRate > 0))
       ? encodeZatcaQr({
           sellerName: qrSellerName,
           vatNumber: sellerTaxNumber,
@@ -291,7 +291,7 @@ export function PrintReceiptModal({
           </div>
         )}
 
-        {shop.etaEnabled && isEgyptianInvoice(effectiveSale, shop) && (
+        {shop.etaEnabled && !effectiveSale.isReturn && isEgyptianInvoice(effectiveSale, shop) && (
           (() => {
             const etaBadge = getEtaStatusLabel(effectiveSale.etaStatus);
             const badgeClass =
