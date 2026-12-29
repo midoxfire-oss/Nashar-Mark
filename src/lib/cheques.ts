@@ -224,7 +224,11 @@ export function planChequeTransition(params: {
   if (action === 'cancel') {
     if (cheque.status === 'ملغي') return { ...base, status: 'ملغي', alreadyDone: true };
     if (cheque.status === 'تم التحصيل') {
-      throw new Error('لا يمكن إلغاء شيك تم تحصيله بالفعل. سجّله مرتداً لعكس حركة البنك.');
+      throw new Error(
+        isIncoming
+          ? 'لا يمكن إلغاء شيك تم تحصيله بالفعل. سجّل ارتجاعاً بعد التحصيل لعكس حركة البنك.'
+          : 'لا يمكن إلغاء شيك تم صرفه بالفعل. سجّل ارتجاعاً بعد الصرف لعكس حركة البنك.',
+      );
     }
     if (cheque.status === 'مرتد') throw new Error('الشيك مرتد بالفعل ولا يمكن إلغاؤه.');
     return { ...base, status: 'ملغي' };
@@ -269,7 +273,10 @@ export function planChequeTransition(params: {
         type: isIncoming ? 'منصرف' : 'وارد',
         category: isIncoming ? 'تحصيل آجل' : 'سداد مورد',
         amount: cheque.amount,
-        description: chequeDescription(cheque, 'ارتد بعد التحصيل — عكس حركة البنك'),
+        description: chequeDescription(
+          cheque,
+          isIncoming ? 'ارتد بعد التحصيل — عكس حركة البنك' : 'ارتد بعد الصرف — عكس حركة البنك',
+        ),
         referenceType: cheque.partyId ? 'party' : 'manual',
         referenceId: cheque.partyId || '',
         txDate: today,
