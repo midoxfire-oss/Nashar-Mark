@@ -12,6 +12,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Undo2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -50,9 +51,12 @@ import {
   cancelPurchaseInvoice,
   saveFishItem,
   createPurchaseInvoice,
+  createPurchaseReturn,
   payPurchaseBalance,
   updatePurchaseInvoice,
 } from '../../services/shopService';
+import { ReturnInvoiceModal } from '../ReturnInvoiceModal';
+import { returnedTotalAbs, returnsFor, type ReturnLineRequest } from '../../lib/returns';
 import type { EffectiveStaffPermissions } from '../../lib/staffAuth';
 import {
   PAYMENT_METHODS,
@@ -196,6 +200,8 @@ export function PurchasesView({
   const [payAmount, setPayAmount] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [returnPurchase, setReturnPurchase] = useState<PurchaseInvoice | null>(null);
+  const [returnError, setReturnError] = useState<string | null>(null);
   const [editingPurchase, setEditingPurchase] = useState<PurchaseInvoice | null>(null);
 
   const autoNextPurchaseNumber = formatInvoiceSeq('PUR', shop.nextPurchaseSeq || 1);
@@ -958,7 +964,7 @@ export function PurchasesView({
       return;
     }
     const livePurchase = purchases.find((x) => x.id === payPurchase.id) || payPurchase;
-    const remaining = roundMoney(Math.max(0, livePurchase.total - livePurchase.paidAmount));
+    const remaining = roundMoney(Math.max(0, livePurchase.total - returnedTotalAbs(livePurchase.id, purchases) - livePurchase.paidAmount));
     const val = parseNumberInput(payAmount);
     if (!Number.isFinite(val) || val <= 0) {
       setPayError('أدخل مبلغاً صحيحاً أكبر من صفر.');
@@ -1003,6 +1009,38 @@ export function PurchasesView({
       setConfirmCancelId(null);
     } catch (err) {
       setErrorMsg(arabicErrorMessage(err, 'تعذر إلغاء فاتورة المشتريات. حاول مرة أخرى.'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handlePurchaseReturn(
+    lines: ReturnLineRequest[],
+    reason: string,
+    refundMethod: PaymentMethod,
+  ) {
+    if (!returnPurchase || !permissions.canCancelInvoices) return;
+    setSubmitting(true);
+    setReturnError(null);
+    try {
+      const result = await createPurchaseReturn(uid, {
+        purchaseId: returnPurchase.id,
+        lines,
+        reason,
+        refundMethod,
+        actor,
+      });
+      setReturnPurchase(null);
+      setSuccessMsg(
+        `تم حفظ مرتجع المشتريات ${result.returnNumber} بقيمة ${formatMoney(result.totalAbs, returnPurchase.currency || shop.currency)} من فاتورة ${returnPurchase.invoiceNumber}` +
+          (result.refund > 0 ? `، واستُرد ${formatMoney(result.refund, returnPurchase.currency || shop.currency)} من المورد` : '') +
+          (result.balanceReduction > 0
+            ? `، وخُصم ${formatMoney(result.balanceReduction, returnPurchase.currency || shop.currency)} من مستحق المورد`
+            : '') +
+          '، وخُصمت الكميات من المخزون.',
+      );
+    } catch (err) {
+      setReturnError(arabicErrorMessage(err, 'تعذر حفظ مرتجع المشتريات. حاول مرة أخرى.'));
     } finally {
       setSubmitting(false);
     }
@@ -1727,13 +1765,18 @@ export function PurchasesView({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredPurchases.map((pur) => {
-                      const remaining = Math.max(0, pur.total - pur.paidAmount);
+                      const remaining = pur.isReturn ? 0 : Math.max(0, pur.total - returnedTotalAbs(pur.id, purchases) - pur.paidAmount);
                       const isLocked = Boolean(findLockedClosingForDate(pur.invoiceDate, closings));
                       return (
                         <tr key={pur.id} className="hover:bg-slate-50">
                           <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span>{pur.invoiceNumber}</span>
+                              {pur.isReturn && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-sans text-[10px] font-semibold">
+                                  مرتجع من {pur.originalInvoiceNumber || 'فاتورة أصلية'}
+                                </span>
+                              )}
                               {isLocked && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-sans text-[10px] font-semibold">
                                   <Lock className="w-2.5 h-2.5" />
@@ -1788,7 +1831,7 @@ export function PurchasesView({
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              {pur.status !== 'ملغاة' && canEditPurchases && (
+                              {pur.status !== 'ملغاة' && !pur.isReturn && canEditPurchases && (
                                 <button
                                   type="button"
                                   disabled={isLocked}
@@ -1799,7 +1842,7 @@ export function PurchasesView({
                                   <Edit3 className="w-4 h-4" />
                                 </button>
                               )}
-                              {pur.status === 'آجل' && canPayFromTreasury && (
+                              {pur.status === 'آجل' && !pur.isReturn && remaining > 0.001 && canPayFromTreasury && (
                                 <button
                                   type="button"
                                   title="سداد للمورد من الخزينة"
@@ -1813,7 +1856,20 @@ export function PurchasesView({
                                   <Wallet className="w-4 h-4" />
                                 </button>
                               )}
-                              {pur.status !== 'ملغاة' &&
+                              {pur.status !== 'ملغاة' && !pur.isReturn && permissions.canCancelInvoices && (
+                                <button
+                                  type="button"
+                                  title="مرتجع مشتريات (جزئي أو كامل)"
+                                  onClick={() => {
+                                    setReturnPurchase(pur);
+                                    setReturnError(null);
+                                  }}
+                                  className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Undo2 className="w-4 h-4" />
+                                </button>
+                              )}
+                              {pur.status !== 'ملغاة' && !pur.isReturn &&
                                 permissions.canCancelInvoices &&
                                 (confirmCancelId === pur.id && !isLocked ? (
                                   <button
@@ -1846,6 +1902,19 @@ export function PurchasesView({
             )}
           </div>
         </div>
+      )}
+
+      {returnPurchase && (
+        <ReturnInvoiceModal
+          kind="purchase"
+          original={purchases.find((x) => x.id === returnPurchase.id) || returnPurchase}
+          existingReturns={returnsFor(returnPurchase.id, purchases)}
+          currency={returnPurchase.currency || shop.currency}
+          submitting={submitting}
+          error={returnError}
+          onClose={() => setReturnPurchase(null)}
+          onSubmit={handlePurchaseReturn}
+        />
       )}
 
       {detailPurchase && (() => { const liveDetail: PurchaseInvoice = purchases.find((x) => x.id === detailPurchase.id) || detailPurchase; return (

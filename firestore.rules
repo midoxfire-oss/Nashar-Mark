@@ -372,6 +372,7 @@ service cloud.firestore {
           'deliveryCommissionAmount', 'platformCommissionSettled', 'currency', 'market', 'sellerName', 'sellerPhone', 'sellerAddress',
           'sellerTaxNumber', 'createdIso', 'cashierName', 'overrideReason', 'approvedByName',
           'etaStatus', 'etaUuid', 'etaSubmissionId', 'etaLongId', 'etaSubmittedAt', 'etaResponseMessage',
+          'isReturn', 'originalInvoiceId', 'originalInvoiceNumber',
           'createdAt', 'updatedAt'
         ]) &&
         isValidOwnerFieldForWrite(data, shopId) &&
@@ -380,12 +381,12 @@ service cloud.firestore {
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
         data.customerPhone is string && data.customerPhone.size() <= 30 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
-        data.subtotal >= 0 && data.subtotal <= 10000000 &&
-        data.serviceFee >= 0 && data.serviceFee <= 1000000 &&
-        data.discount >= 0 && data.discount <= 10000000 &&
-        data.total >= 0 && data.total <= 10000000 &&
-        data.totalCost >= 0 && data.totalCost <= 10000000 &&
-        data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
+        data.subtotal >= (data.get('isReturn', false) ? -10000000 : 0) && data.subtotal <= 10000000 &&
+        data.serviceFee >= (data.get('isReturn', false) ? -1000000 : 0) && data.serviceFee <= 1000000 &&
+        data.discount >= (data.get('isReturn', false) ? -10000000 : 0) && data.discount <= 10000000 &&
+        data.total >= (data.get('isReturn', false) ? -10000000 : 0) && data.total <= 10000000 &&
+        data.totalCost >= (data.get('isReturn', false) ? -10000000 : 0) && data.totalCost <= 10000000 &&
+        data.paidAmount >= (data.get('isReturn', false) ? -10000000 : 0) && data.paidAmount <= 10000000 &&
         data.paymentMethod in ['نقدي', 'تحويل بنكي', 'آجل'] &&
         data.status in ['مكتملة', 'آجل', 'ملغاة'] &&
         data.notes is string && data.notes.size() <= 300 &&
@@ -395,11 +396,11 @@ service cloud.firestore {
         data.get('noShift', false) is bool &&
         data.get('orderType', 'مباشر') in ['صالة', 'سفري', 'توصيل', 'مباشر'] &&
         data.get('tableName', '').size() <= 60 &&
-        data.get('subtotalBeforeTax', 0) >= 0 && data.get('subtotalBeforeTax', 0) <= 10000000 &&
-        data.get('taxAmount', 0) >= 0 && data.get('taxAmount', 0) <= 10000000 &&
+        data.get('subtotalBeforeTax', 0) >= (data.get('isReturn', false) ? -10000000 : 0) && data.get('subtotalBeforeTax', 0) <= 10000000 &&
+        data.get('taxAmount', 0) >= (data.get('isReturn', false) ? -10000000 : 0) && data.get('taxAmount', 0) <= 10000000 &&
         data.get('taxRate', 0) >= 0 && data.get('taxRate', 0) <= 50 &&
         data.get('taxInclusive', false) is bool &&
-        data.get('deliveryFee', 0) >= 0 && data.get('deliveryFee', 0) <= 100000 &&
+        data.get('deliveryFee', 0) >= (data.get('isReturn', false) ? -100000 : 0) && data.get('deliveryFee', 0) <= 100000 &&
         data.get('deliveryPlatformName', '').size() <= 40 &&
         data.get('deliveryCommissionPercent', 0) >= 0 && data.get('deliveryCommissionPercent', 0) <= 100 && data.get('deliveryCommissionType', 'percent') in ['percent', 'fixed'] && data.get('deliveryCommissionFixedAmount', 0) >= 0 && data.get('deliveryCommissionFixedAmount', 0) <= 10000000 &&
         data.get('deliveryCommissionAmount', 0) >= 0 && data.get('deliveryCommissionAmount', 0) <= 10000000 && data.get('platformCommissionSettled', 0) >= 0 && data.get('platformCommissionSettled', 0) <= 10000000 &&
@@ -419,6 +420,10 @@ service cloud.firestore {
         data.get('etaLongId', '').size() <= 150 &&
         data.get('etaSubmittedAt', '').size() <= 40 &&
         data.get('etaResponseMessage', '').size() <= 300 &&
+        data.get('isReturn', false) is bool &&
+        data.get('originalInvoiceId', '').size() <= 128 &&
+        data.get('originalInvoiceNumber', '').size() <= 40 &&
+        (!data.get('isReturn', false) || data.get('originalInvoiceId', '').size() >= 1) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -433,6 +438,7 @@ service cloud.firestore {
           'ownerId', 'invoiceNumber', 'supplierId', 'supplierName', 'supplierPhone', 'items',
           'total', 'paidAmount', 'paymentMethod', 'status', 'notes',
           'invoiceDate', 'branchId', 'subtotalBeforeTax', 'taxAmount', 'taxRate', 'taxInclusive', 'currency', 'market',
+          'isReturn', 'originalInvoiceId', 'originalInvoiceNumber',
           'createdAt', 'updatedAt'
         ]) &&
         isValidOwnerFieldForWrite(data, shopId) &&
@@ -442,20 +448,24 @@ service cloud.firestore {
         data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 100 &&
         data.supplierPhone is string && data.supplierPhone.size() <= 30 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
-        data.total is number && data.total >= 0 && data.total <= 10000000 &&
-        data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
+        data.total is number && data.total >= (data.get('isReturn', false) ? -10000000 : 0) && data.total <= 10000000 &&
+        data.paidAmount is number && data.paidAmount >= (data.get('isReturn', false) ? -10000000 : 0) && data.paidAmount <= 10000000 &&
         data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 30 &&
         data.paymentMethod in ['نقدي', 'تحويل بنكي', 'آجل'] &&
         data.status is string && data.status.size() >= 1 && data.status.size() <= 20 &&
         data.status in ['مكتملة', 'آجل', 'ملغاة'] &&
         data.notes is string && data.notes.size() <= 300 &&
         isValidDateStr(data.invoiceDate) &&
-        (!('subtotalBeforeTax' in data) || (data.subtotalBeforeTax is number && data.subtotalBeforeTax >= 0 && data.subtotalBeforeTax <= 10000000)) &&
-        (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 10000000)) &&
+        (!('subtotalBeforeTax' in data) || (data.subtotalBeforeTax is number && data.subtotalBeforeTax >= (data.get('isReturn', false) ? -10000000 : 0) && data.subtotalBeforeTax <= 10000000)) &&
+        (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= (data.get('isReturn', false) ? -10000000 : 0) && data.taxAmount <= 10000000)) &&
         (!('taxRate' in data) || (data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50)) &&
         (!('taxInclusive' in data) || data.taxInclusive is bool) &&
         (!('currency' in data) || (data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16)) &&
         (!('market' in data) || (data.market is string && data.market in ['EG', 'SA', 'OTHER'])) &&
+        (!('isReturn' in data) || data.isReturn is bool) &&
+        (!('originalInvoiceId' in data) || (data.originalInvoiceId is string && data.originalInvoiceId.size() <= 128)) &&
+        (!('originalInvoiceNumber' in data) || (data.originalInvoiceNumber is string && data.originalInvoiceNumber.size() <= 40)) &&
+        (!data.get('isReturn', false) || data.get('originalInvoiceId', '').size() >= 1) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1172,7 +1182,7 @@ service cloud.firestore {
           (
             (existing().status == 'آجل' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'platformCommissionSettled', 'updatedAt'])) ||
             (existing().status != 'ملغاة' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && incoming().diff(existing()).affectedKeys().hasOnly([
+            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && existing().get('isReturn', false) != true && incoming().diff(existing()).affectedKeys().hasOnly([
               'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'items',
               'subtotal', 'serviceFee', 'discount', 'total', 'totalCost', 'paidAmount',
               'paymentMethod', 'status', 'notes', 'invoiceDate', 'subtotalBeforeTax',
@@ -1226,7 +1236,7 @@ service cloud.firestore {
           (
             (existing().status == 'آجل' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'updatedAt'])) ||
             (existing().status != 'ملغاة' && incoming().invoiceNumber == existing().invoiceNumber && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && incoming().diff(existing()).affectedKeys().hasOnly([
+            (existing().status != 'ملغاة' && incoming().status != 'ملغاة' && existing().get('isReturn', false) != true && incoming().diff(existing()).affectedKeys().hasOnly([
               'invoiceNumber', 'supplierId', 'supplierName', 'supplierPhone', 'items',
               'total', 'paidAmount', 'paymentMethod', 'status', 'notes',
               'invoiceDate', 'subtotalBeforeTax', 'taxAmount', 'taxRate', 'taxInclusive', 'updatedAt'

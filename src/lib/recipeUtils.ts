@@ -329,11 +329,12 @@ export function computeDishProfitability(params: {
     for (const line of s.items) {
       if (recipeIds.size > 0 && !recipeIds.has(line.itemId)) continue;
       const prev = byDish.get(line.itemId) || { name: line.itemName, qty: 0, rev: 0, cost: 0 };
+      const sign = s.isReturn ? -1 : 1;
       byDish.set(line.itemId, {
         name: line.itemName,
-        qty: roundQty(prev.qty + line.qty),
+        qty: roundQty(prev.qty + sign * line.qty),
         rev: roundMoney(prev.rev + getSaleLineNetRevenue(s, line)),
-        cost: roundMoney(prev.cost + line.costPrice * line.qty),
+        cost: roundMoney(prev.cost + sign * line.costPrice * line.qty),
       });
     }
   }

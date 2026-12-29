@@ -205,7 +205,9 @@ export function purchaseCostExclVat(
 }
 
 export function getInvoiceTaxAmount(inv: { taxAmount?: number }): number {
-  return typeof inv.taxAmount === 'number' && Number.isFinite(inv.taxAmount) && inv.taxAmount > 0
+  // Negative on return documents (مرتجع): tax reverses proportionally and
+  // must net in VAT reports instead of being clamped away.
+  return typeof inv.taxAmount === 'number' && Number.isFinite(inv.taxAmount) && inv.taxAmount !== 0
     ? roundMoney(inv.taxAmount)
     : 0;
 }
@@ -221,9 +223,9 @@ export function getInvoiceNetBeforeTax(inv: {
     Number.isFinite(inv.subtotalBeforeTax) &&
     Math.abs(roundMoney(inv.subtotalBeforeTax + tax) - roundMoney(inv.total)) <= 0.05
   ) {
-    return roundMoney(Math.max(0, inv.subtotalBeforeTax));
+    return roundMoney(inv.subtotalBeforeTax);
   }
-  return roundMoney(Math.max(0, inv.total - tax));
+  return roundMoney(inv.total - tax);
 }
 
 export function getSaleGrossProfit(sale: {
@@ -254,41 +256,44 @@ export function getSaleLineNetRevenue(
   },
   line: { lineTotal: number; taxExempt?: boolean },
 ): number {
+  // Return documents carry negative line totals/discount/tax: run the same
+  // allocation on absolute values and re-apply the sign at the end.
+  const sign = finiteOr(line.lineTotal) < 0 ? -1 : 1;
   const linesTotal = sale.items.reduce(
-    (acc, l) => acc + (Number.isFinite(l.lineTotal) ? Math.max(0, l.lineTotal) : 0),
+    (acc, l) => acc + (Number.isFinite(l.lineTotal) ? Math.abs(l.lineTotal) : 0),
     0,
   );
   const discount =
     typeof sale.discount === 'number' && Number.isFinite(sale.discount)
-      ? Math.max(0, sale.discount)
+      ? Math.abs(sale.discount)
       : 0;
   const discountRatio = linesTotal > 0 ? Math.min(1, discount / linesTotal) : 0;
   const discountedLineTotal = roundMoney(
-    Math.max(0, finiteOr(line.lineTotal)) * (1 - discountRatio),
+    Math.abs(finiteOr(line.lineTotal)) * (1 - discountRatio),
   );
 
-  const vat = getInvoiceTaxAmount(sale);
+  const vat = Math.abs(getInvoiceTaxAmount(sale));
   if (vat <= 0 || line.taxExempt || sale.taxInclusive === false) {
-    return discountedLineTotal;
+    return sign * discountedLineTotal;
   }
   const rate = typeof sale.taxRate === 'number' && sale.taxRate > 0 ? sale.taxRate : 0;
   if (rate > 0) {
-    return roundMoney(discountedLineTotal / (1 + rate / 100));
+    return sign * roundMoney(discountedLineTotal / (1 + rate / 100));
   }
   // Stored VAT also covers taxable fees (after any discount exceeding the
   // lines), so the fallback ratio must include them or line revenue is
   // understated whenever a fee was charged.
-  const fees = Math.max(0, finiteOr(sale.serviceFee)) + Math.max(0, finiteOr(sale.deliveryFee));
+  const fees = Math.abs(finiteOr(sale.serviceFee)) + Math.abs(finiteOr(sale.deliveryFee));
   const feesAfterDiscount = Math.max(0, fees - Math.max(0, discount - linesTotal));
   const taxableSum =
     sale.items
       .filter((l) => !l.taxExempt)
-      .reduce((acc, l) => acc + Math.max(0, finiteOr(l.lineTotal)), 0) *
+      .reduce((acc, l) => acc + Math.abs(finiteOr(l.lineTotal)), 0) *
       (1 - discountRatio) +
     feesAfterDiscount;
-  if (taxableSum <= 0) return discountedLineTotal;
+  if (taxableSum <= 0) return sign * discountedLineTotal;
   const ratio = Math.max(0, taxableSum - vat) / taxableSum;
-  return roundMoney(discountedLineTotal * ratio);
+  return sign * roundMoney(discountedLineTotal * ratio);
 }
 
 function encodeTlvField(tag: number, value: string): Uint8Array | null {

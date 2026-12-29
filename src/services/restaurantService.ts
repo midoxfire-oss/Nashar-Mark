@@ -743,6 +743,113 @@ export async function adjustBatchesForPurchaseEdit(
   }
 }
 
+
+/** FEFO deduction from the original purchase's batches for a purchase return. */
+function planPurchaseReturnBatchDeductions(
+  batches: StockBatch[],
+  qtyByItem: Map<string, number>,
+): { batch: StockBatch; qty: number }[] {
+  const need = new Map(qtyByItem);
+  const out: { batch: StockBatch; qty: number }[] = [];
+  const sorted = [...batches].sort((a, b) =>
+    (a.expiryDate || '9999-12-31').localeCompare(b.expiryDate || '9999-12-31'));
+  for (const batch of sorted) {
+    const want = need.get(batch.itemId) || 0;
+    if (want <= 0.0005 || batch.qtyRemaining <= 0.0005) continue;
+    const qty = roundQty(Math.min(want, batch.qtyRemaining));
+    if (qty > 0.0005) {
+      out.push({ batch, qty });
+      need.set(batch.itemId, roundQty(want - qty));
+    }
+  }
+  return out;
+}
+
+/** Local: deduct original-purchase batches + record movements (rest state). */
+export function deductLocalBatchesForPurchaseReturn(params: {
+  purchaseId: string;
+  returnId: string;
+  returnNumber: string;
+  qtyByItem: Map<string, number>;
+  branchId?: string;
+}): void {
+  assertNotReadOnly();
+  const state = loadRestState();
+  const deductions = planPurchaseReturnBatchDeductions(
+    state.batches.filter((b) => b.purchaseId === params.purchaseId),
+    params.qtyByItem,
+  );
+  if (deductions.length === 0) return;
+  const ts = nowTs();
+  const deductByBatch = new Map(deductions.map((d) => [d.batch.id, d.qty]));
+  state.batches = state.batches.map((b) => {
+    const qty = deductByBatch.get(b.id);
+    return qty ? { ...b, qtyRemaining: roundQty(Math.max(0, b.qtyRemaining - qty)), updatedAt: ts } : b;
+  });
+  for (const { batch, qty } of deductions) {
+    state.stockMovements.push({
+      id: generateId('mov'),
+      ownerId: LOCAL_OFFLINE_UID,
+      branchId: params.branchId && isConcreteBranchId(params.branchId) ? params.branchId : MAIN_BRANCH_ID,
+      itemId: batch.itemId,
+      itemName: batch.itemName,
+      unit: batch.unit,
+      kind: 'تسوية',
+      qtyDelta: -qty,
+      unitCost: batch.unitCost,
+      totalCost: -roundMoney(qty * batch.unitCost),
+      batchId: batch.id,
+      referenceId: params.returnId,
+      reason: `مرتجع مشتريات ${params.returnNumber} — خصم من دفعة الشراء الأصلية`,
+      movementDate: todayDateStr(),
+      actorName: 'النظام',
+      createdAt: ts,
+    });
+  }
+  saveRestState(state);
+}
+
+/** Cloud: read-only plan; caller adds writes to its own atomic batch. */
+export async function planCloudBatchesForPurchaseReturn(params: {
+  uid: string;
+  purchaseId: string;
+  returnId: string;
+  returnNumber: string;
+  qtyByItem: Map<string, number>;
+  branchId: string;
+}): Promise<{ applyToBatch: (wb: ReturnType<typeof writeBatch>) => void } | null> {
+  const batches = await loadPurchaseBatches(params.uid, params.purchaseId);
+  const deductions = planPurchaseReturnBatchDeductions(batches, params.qtyByItem);
+  if (deductions.length === 0) return null;
+  return {
+    applyToBatch: (wb) => {
+      for (const { batch, qty } of deductions) {
+        wb.update(doc(db, 'shops', params.uid, 'batches', batch.id), {
+          qtyRemaining: roundQty(Math.max(0, batch.qtyRemaining - qty)),
+          updatedAt: serverTimestamp(),
+        });
+        wb.set(doc(db, 'shops', params.uid, 'stockMovements', generateId('mov')), {
+          ownerId: params.uid,
+          branchId: params.branchId,
+          itemId: batch.itemId,
+          itemName: batch.itemName,
+          unit: batch.unit,
+          kind: 'تسوية' as StockMovementKind,
+          qtyDelta: -qty,
+          unitCost: batch.unitCost,
+          totalCost: -roundMoney(qty * batch.unitCost),
+          batchId: batch.id,
+          referenceId: params.returnId,
+          reason: `مرتجع مشتريات ${params.returnNumber} — خصم من دفعة الشراء الأصلية`,
+          movementDate: todayDateStr(),
+          actorName: 'النظام',
+          createdAt: serverTimestamp(),
+        });
+      }
+    },
+  };
+}
+
 /**
  * Blocks a sale whose recipe ingredients cannot actually be deducted:
  * unit mismatch / missing ingredient (from buildSaleIngredientDeductions)
@@ -978,60 +1085,77 @@ export async function applyPostSaleInventoryEffects(params: {
  * Idempotent: prior إلغاء بيع reversal movements for the sale are netted out,
  * so calling this twice (or for a legacy already-cancelled sale) is safe.
  */
+
+export interface PartialReturnRestore {
+  /** Direct-line returned qty per itemId (caps بيع batch restore). */
+  qtyByItem: Map<string, number>;
+  /** Cumulative returned share of the original sale (recipe-ingredient restore). */
+  shareCum: number;
+  returnNumber?: string;
+}
+
+type RestoreGroup = {
+  batchId: string; itemId: string; itemName: string; unit: FishUnit;
+  unitCost: number; kind: 'بيع' | 'استهلاك وصفة'; qty: number;
+};
+
+/** Groups still to restore for a sale, optionally capped to a partial return. */
+function planRestoreGroups(
+  movements: StockMovement[],
+  saleId: string,
+  partial?: PartialReturnRestore,
+): RestoreGroup[] {
+  const consumed = new Map<string, RestoreGroup>();
+  const reversed = new Map<string, number>();
+  for (const m of movements) {
+    if (m.referenceId !== saleId) continue;
+    if ((m.kind === 'بيع' || m.kind === 'استهلاك وصفة') && m.qtyDelta < 0) {
+      const key = `${m.batchId}|${m.itemId}|${m.kind}`;
+      const prev = consumed.get(key);
+      if (prev) prev.qty = roundQty(prev.qty - m.qtyDelta);
+      else consumed.set(key, {
+        batchId: m.batchId, itemId: m.itemId, itemName: m.itemName, unit: m.unit,
+        unitCost: m.unitCost, kind: m.kind, qty: roundQty(-m.qtyDelta),
+      });
+    } else if (m.kind === 'إلغاء بيع' && m.qtyDelta > 0) {
+      const kind = m.reason.includes('مكوّن وصفة') ? 'استهلاك وصفة' : 'بيع';
+      const key = `${m.batchId}|${m.itemId}|${kind}`;
+      reversed.set(key, roundQty((reversed.get(key) || 0) + m.qtyDelta));
+    }
+  }
+  const need = partial ? new Map(partial.qtyByItem) : null;
+  const groups: RestoreGroup[] = [];
+  for (const [key, group] of consumed.entries()) {
+    const already = reversed.get(key) || 0;
+    const remaining = roundQty(group.qty - already);
+    let qty = remaining;
+    if (partial && group.kind === 'بيع') {
+      qty = roundQty(Math.min(remaining, need!.get(group.itemId) || 0));
+      need!.set(group.itemId, roundQty((need!.get(group.itemId) || 0) - qty));
+    } else if (partial) {
+      // Ingredient: cumulative target so successive partial returns sum exact.
+      const target = roundQty(group.qty * Math.min(1, partial.shareCum));
+      qty = roundQty(Math.max(0, Math.min(remaining, target - already)));
+    }
+    if (qty > 0.0005) groups.push({ ...group, qty });
+  }
+  return groups;
+}
+
 export async function restoreBatchesForCancelledSale(
   uid: string,
   saleId: string,
   invoiceNumber = '',
+  partial?: PartialReturnRestore,
 ): Promise<{ batchesRestored: number; qtyRestored: number; ingredientQtyRestored: number }> {
   assertNotReadOnly();
   const today = todayDateStr();
   const label = invoiceNumber ? `فاتورة ${invoiceNumber}` : 'الفاتورة الملغاة';
 
-  interface RestoreGroup {
-    batchId: string;
-    itemId: string;
-    itemName: string;
-    unit: FishUnit;
-    unitCost: number;
-    kind: 'بيع' | 'استهلاك وصفة';
-    qty: number;
-  }
-  const planFromMovements = (movements: StockMovement[]): RestoreGroup[] => {
-    const consumed = new Map<string, RestoreGroup>();
-    const reversed = new Map<string, number>();
-    for (const m of movements) {
-      if (m.referenceId !== saleId) continue;
-      if ((m.kind === 'بيع' || m.kind === 'استهلاك وصفة') && m.qtyDelta < 0) {
-        const key = `${m.batchId}|${m.itemId}|${m.kind}`;
-        const prev = consumed.get(key);
-        if (prev) prev.qty = roundQty(prev.qty - m.qtyDelta);
-        else
-          consumed.set(key, {
-            batchId: m.batchId,
-            itemId: m.itemId,
-            itemName: m.itemName,
-            unit: m.unit,
-            unitCost: m.unitCost,
-            kind: m.kind,
-            qty: roundQty(-m.qtyDelta),
-          });
-      } else if (m.kind === 'إلغاء بيع' && m.qtyDelta > 0) {
-        const kind = m.reason.includes('مكوّن وصفة') ? 'استهلاك وصفة' : 'بيع';
-        const key = `${m.batchId}|${m.itemId}|${kind}`;
-        reversed.set(key, roundQty((reversed.get(key) || 0) + m.qtyDelta));
-      }
-    }
-    const groups: RestoreGroup[] = [];
-    for (const [key, group] of consumed.entries()) {
-      const qty = roundQty(group.qty - (reversed.get(key) || 0));
-      if (qty > 0.0005) groups.push({ ...group, qty });
-    }
-    return groups;
-  };
 
   if (isLocalOfflineUid(uid)) {
     const state = loadRestState();
-    const groups = planFromMovements(state.stockMovements);
+    const groups = planRestoreGroups(state.stockMovements, saleId, partial);
     if (groups.length === 0) return { batchesRestored: 0, qtyRestored: 0, ingredientQtyRestored: 0 };
     const ts = nowTs();
     const batchAdd = new Map<string, number>();
@@ -1057,8 +1181,11 @@ export async function restoreBatchesForCancelledSale(
         totalCost: roundMoney(g.qty * g.unitCost),
         batchId: g.batchId,
         referenceId: saleId,
-        reason:
-          g.kind === 'استهلاك وصفة'
+        reason: partial
+          ? g.kind === 'استهلاك وصفة'
+            ? `مرتجع مبيعات ${partial.returnNumber || ''} — استرجاع مكوّن وصفة إلى الدفعة والمخزون (${label})`
+            : `مرتجع مبيعات ${partial.returnNumber || ''} — استرجاع كمية إلى الدفعة (${label})`
+          : g.kind === 'استهلاك وصفة'
             ? `إلغاء بيع — استرجاع مكوّن وصفة إلى الدفعة والمخزون (${label})`
             : `إلغاء بيع — استرجاع كمية إلى الدفعة (${label})`,
         movementDate: today,
@@ -1097,7 +1224,7 @@ export async function restoreBatchesForCancelledSale(
     return { batchesRestored, qtyRestored, ingredientQtyRestored };
   }
 
-  const plan = await planCloudRestoreForCancelledSale(uid, saleId, invoiceNumber);
+  const plan = await planCloudRestoreForCancelledSale(uid, saleId, invoiceNumber, undefined, partial);
   if (!plan) return { batchesRestored: 0, qtyRestored: 0, ingredientQtyRestored: 0 };
   const wb = writeBatch(db);
   plan.applyToBatch(wb);
@@ -1131,33 +1258,10 @@ export async function planCloudRestoreForCancelledSale(
   saleId: string,
   invoiceNumber = '',
   branchId?: string,
+  partial?: PartialReturnRestore,
 ): Promise<CancelRestorePlan | null> {
   const today = todayDateStr();
   const label = invoiceNumber ? `فاتورة ${invoiceNumber}` : 'الفاتورة الملغاة';
-  type Group = { batchId: string; itemId: string; itemName: string; unit: FishUnit; unitCost: number; kind: 'بيع' | 'استهلاك وصفة'; qty: number };
-  const planFromMovements = (movements: StockMovement[]): Group[] => {
-    const consumed = new Map<string, Group>();
-    const reversed = new Map<string, number>();
-    for (const m of movements) {
-      if (m.referenceId !== saleId) continue;
-      if ((m.kind === 'بيع' || m.kind === 'استهلاك وصفة') && m.qtyDelta < 0) {
-        const key = `${m.batchId}|${m.itemId}|${m.kind}`;
-        const prev = consumed.get(key);
-        if (prev) prev.qty = roundQty(prev.qty - m.qtyDelta);
-        else consumed.set(key, { batchId: m.batchId, itemId: m.itemId, itemName: m.itemName, unit: m.unit, unitCost: m.unitCost, kind: m.kind, qty: roundQty(-m.qtyDelta) });
-      } else if (m.kind === 'إلغاء بيع' && m.qtyDelta > 0) {
-        const kind = m.reason.includes('مكوّن وصفة') ? 'استهلاك وصفة' : 'بيع';
-        const key = `${m.batchId}|${m.itemId}|${kind}`;
-        reversed.set(key, roundQty((reversed.get(key) || 0) + m.qtyDelta));
-      }
-    }
-    const groups: Group[] = [];
-    for (const [key, group] of consumed.entries()) {
-      const qty = roundQty(group.qty - (reversed.get(key) || 0));
-      if (qty > 0.0005) groups.push({ ...group, qty });
-    }
-    return groups;
-  };
 
   const scoped = branchId && isConcreteBranchId(branchId) ? branchId : '';
   let movSnap = await getDocsFromServer(query(
@@ -1176,7 +1280,7 @@ export async function planCloudRestoreForCancelledSale(
   const movements = movSnap.docs.map(
     (d) => ({ ...(d.data() as Omit<StockMovement, 'id'>), id: d.id }) as StockMovement,
   );
-  const groups = planFromMovements(movements);
+  const groups = planRestoreGroups(movements, saleId, partial);
   if (groups.length === 0) return null;
 
   let batchSnap = await getDocsFromServer(query(
@@ -1252,8 +1356,11 @@ export async function planCloudRestoreForCancelledSale(
           totalCost: roundMoney(g.qty * g.unitCost),
           batchId: g.batchId,
           referenceId: saleId,
-          reason:
-            g.kind === 'استهلاك وصفة'
+          reason: partial
+            ? g.kind === 'استهلاك وصفة'
+              ? `مرتجع مبيعات ${partial.returnNumber || ''} — استرجاع مكوّن وصفة إلى الدفعة والمخزون (${label})`
+              : `مرتجع مبيعات ${partial.returnNumber || ''} — استرجاع كمية إلى الدفعة (${label})`
+            : g.kind === 'استهلاك وصفة'
               ? `إلغاء بيع — استرجاع مكوّن وصفة إلى الدفعة والمخزون (${label})`
               : `إلغاء بيع — استرجاع كمية إلى الدفعة (${label})`,
           movementDate: today,
@@ -1418,7 +1525,7 @@ export function computeShiftTotals(
     totalSales += s.total;
     totalTax += s.taxAmount || 0;
     totalDiscounts += s.discount || 0;
-    creditSalesTotal += Math.max(0, s.total - s.paidAmount);
+    creditSalesTotal += s.isReturn ? s.total - s.paidAmount : Math.max(0, s.total - s.paidAmount);
     if (taggedSaleIds.has(s.id)) continue;
     // Legacy sale with no shift-tagged entry: actual received excludes any
     // platform commission settled without a bank/cash movement (zero-net
@@ -1453,7 +1560,7 @@ export function computeShiftTotals(
   const expectedCash = roundMoney(shift.openingFloat + cashSalesTotal + cashInOther - cashOutOther);
   const expectedBank = roundMoney(bankSalesTotal + bankInOther - bankOutOther);
   return {
-    salesCount: shiftSales.length,
+    salesCount: shiftSales.filter((s) => !s.isReturn).length,
     cashSalesTotal: roundMoney(cashSalesTotal),
     bankSalesTotal: roundMoney(bankSalesTotal),
     creditSalesTotal: roundMoney(creditSalesTotal),

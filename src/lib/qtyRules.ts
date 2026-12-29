@@ -86,7 +86,7 @@ export interface CancelStockChangeInput {
  */
 export function assertCancelDoesNotCreateFractionalStock(
   changes: readonly CancelStockChangeInput[],
-  docLabel: 'فاتورة البيع' | 'فاتورة الشراء',
+  docLabel: 'فاتورة البيع' | 'فاتورة الشراء' | 'مرتجع المبيعات' | 'مرتجع المشتريات',
 ): void {
   for (const ch of changes) {
     if (!isWholeNumberUnit(ch.unit) || !ch.deltaQty) continue;

@@ -75,6 +75,13 @@ import {
 import { computePeriodClosingPreview } from '../lib/closingUtils';
 import { computeSaleReversal } from '../lib/saleReversal';
 import {
+  computePurchaseReturn,
+  computeSaleReturn,
+  nextReturnNumber,
+  returnedTotalAbs,
+  type ReturnLineRequest,
+} from '../lib/returns';
+import {
   computePurchaseReversal,
   validatePurchaseCancelStock,
   validatePurchaseEditStock,
@@ -179,6 +186,9 @@ import {
   isLocalOfflineUid,
   logLocalAuditEvent,
   payLocalPurchaseBalance,
+  createLocalPurchaseReturn,
+  createLocalSaleReturn,
+  readLocalDbSnapshot,
   recordLocalPartySettlement,
   buildLocalShopRestoreBundle,
   LOCAL_COUNTERS_KEY,
@@ -218,6 +228,8 @@ import {
   replaceFirestoreRestaurantSnapshot,
   planCloudRestoreForCancelledSale,
   restoreBatchesForCancelledSale,
+  deductLocalBatchesForPurchaseReturn,
+  planCloudBatchesForPurchaseReturn,
   verifyLocalRestaurantStored,
   type RestaurantBackupSlice,
   type RestaurantRestoreCounts,
@@ -3183,8 +3195,15 @@ export async function updateSaleInvoice(
       throw new Error('الفاتورة غير موجودة.');
     }
     const current = saleSnap.data() as SaleInvoice;
+    if (current.isReturn) throw new Error('لا يمكن تعديل مستند مرتجع مبيعات.');
     if (current.status === 'ملغاة') {
       throw new Error('لا يمكن تعديل فاتورة ملغاة.');
+    }
+    {
+      const bId = current.branchId && isConcreteBranchId(current.branchId) ? current.branchId : MAIN_BRANCH_ID;
+      if ((await fetchReturnDocs(uid, 'sales', bId, saleId)).length > 0) {
+        throw new Error('لا يمكن تعديل فاتورة عليها مرتجعات؛ المرتجع مرتبط بكمياتها وأسعارها الأصلية.');
+      }
     }
 
     const oldLineSnapshotMap = new Map<string, SaleLineItem>();
@@ -3617,10 +3636,14 @@ export async function collectSalePayment(
     const snap = await getDocSmart(saleRef);
     if (!snap.exists()) throw new Error('الفاتورة غير موجودة.');
     const current = snap.data() as SaleInvoice;
+    if (current.isReturn) throw new Error('مستند المرتجع لا يُحصَّل منه؛ التحصيل يكون على الفاتورة الأصلية.');
     if (current.status === 'ملغاة') throw new Error('لا يمكن تحصيل فاتورة ملغاة.');
     // Validate against the stored invoice (single source of truth), not the
     // possibly stale copy passed by the caller; over-collection is blocked.
-    const remaining = roundMoney(Math.max(0, current.total - current.paidAmount));
+    // Returns reduce what is still owed, so net them out of the remaining.
+    const collectBranchId = current.branchId && isConcreteBranchId(current.branchId) ? current.branchId : MAIN_BRANCH_ID;
+    const priorReturns = await fetchReturnDocs(uid, 'sales', collectBranchId, sale.id);
+    const remaining = roundMoney(Math.max(0, current.total - returnedTotalAbs(sale.id, priorReturns) - current.paidAmount));
     const commission = options?.platformSettlement ? roundMoney(Math.max(0, current.deliveryCommissionAmount || 0)) : 0;
     if (options?.platformSettlement && commission <= 0) throw new Error('تسوية المنصة تتطلب عمولة توصيل أكبر من صفر.');
     if (remaining <= 0.001) throw new Error('هذه الفاتورة مسددة بالكامل؛ لا يمكن تسويتها مرة أخرى.');
@@ -3632,7 +3655,7 @@ export async function collectSalePayment(
       : assertCollectionWithinRemaining(amountToCollect, remaining - commissionApplied, 'مبلغ التحصيل');
     if (options?.platformSettlement && Math.abs(collect + commissionApplied - remaining) > 0.001) throw new Error('صافي تحويل المنصة + العمولة يجب أن يساوي المتبقي.');
     const newPaid = roundMoney(current.paidAmount + collect + commissionApplied);
-    const newStatus = newPaid >= current.total ? 'مكتملة' : 'آجل';
+    const newStatus = newPaid >= current.total - returnedTotalAbs(sale.id, priorReturns) ? 'مكتملة' : 'آجل';
 
     const batch = writeBatch(db);
     batch.update(saleRef, {
@@ -3688,6 +3711,11 @@ export async function cancelSaleInvoice(
 ): Promise<void> {
   assertNotReadOnly();
   if (isLocalOfflineUid(uid)) {
+    const localSale = readLocalDbSnapshot().sales.find((x) => x.id === sale.id);
+    if (localSale?.isReturn) throw new Error('لا يمكن إلغاء مستند مرتجع مبيعات.');
+    if (readLocalDbSnapshot().sales.some((x) => x.isReturn && x.originalInvoiceId === sale.id && x.status !== 'ملغاة')) {
+      throw new Error('لا يمكن إلغاء فاتورة عليها مرتجعات؛ أكمل الإرجاع بمرتجع مبيعات بدلاً من الإلغاء حتى لا يتضاعف رد المخزون والمال.');
+    }
     // Guard BEFORE restoring FEFO batches/ingredients so a blocked fractional-piece
     // cancellation leaves batches, stock, treasury, and invoice status untouched.
     assertLocalSaleCancelSafeForPieceUnits(sale);
@@ -3704,12 +3732,16 @@ export async function cancelSaleInvoice(
     const saleSnap = await getDocSmart(saleRef);
     if (!saleSnap.exists()) throw new Error('الفاتورة غير موجودة.');
     const current = saleSnap.data() as SaleInvoice;
+    if (current.isReturn) throw new Error('لا يمكن إلغاء مستند مرتجع مبيعات.');
     const saleBranchId =
       current.branchId && isConcreteBranchId(current.branchId)
         ? current.branchId
         : MAIN_BRANCH_ID;
     const isMainBranch = saleBranchId === MAIN_BRANCH_ID;
     const canTouchMainItem = isMasterOwnerCaller(uid) && isMainBranch;
+    if (current.status !== 'ملغاة' && (await fetchReturnDocs(uid, 'sales', saleBranchId, sale.id)).length > 0) {
+      throw new Error('لا يمكن إلغاء فاتورة عليها مرتجعات؛ أكمل الإرجاع بمرتجع مبيعات بدلاً من الإلغاء حتى لا يتضاعف رد المخزون والمال.');
+    }
 
     // All-or-nothing: every read/validation first (server-confirmed where
     // money/stock reversal depends on it), then ONE batch commit with the
@@ -4199,8 +4231,15 @@ export async function updatePurchaseInvoice(
       throw new Error('فاتورة الشراء غير موجودة.');
     }
     const current = purSnap.data() as PurchaseInvoice;
+    if (current.isReturn) throw new Error('لا يمكن تعديل مستند مرتجع مشتريات.');
     if (current.status === 'ملغاة') {
       throw new Error('لا يمكن تعديل فاتورة شراء ملغاة.');
+    }
+    {
+      const bId = current.branchId && isConcreteBranchId(current.branchId) ? current.branchId : MAIN_BRANCH_ID;
+      if ((await fetchReturnDocs(uid, 'purchases', bId, purchaseId)).length > 0) {
+        throw new Error('لا يمكن تعديل فاتورة عليها مرتجعات؛ المرتجع مرتبط بكمياتها وأسعارها الأصلية.');
+      }
     }
 
     const oldQtyMap = new Map<string, number>();
@@ -4507,12 +4546,15 @@ export async function payPurchaseBalance(
     const snap = await getDocSmart(purRef);
     if (!snap.exists()) throw new Error('فاتورة الشراء غير موجودة.');
     const current = snap.data() as PurchaseInvoice;
+    if (current.isReturn) throw new Error('مستند المرتجع لا يُسدَّد؛ السداد يكون على الفاتورة الأصلية.');
     if (current.status === 'ملغاة') throw new Error('لا يمكن سداد فاتورة ملغاة.');
-    const remaining = roundMoney(Math.max(0, current.total - current.paidAmount));
+    const payBranchId = current.branchId && isConcreteBranchId(current.branchId) ? current.branchId : MAIN_BRANCH_ID;
+    const priorReturns = await fetchReturnDocs(uid, 'purchases', payBranchId, purchase.id);
+    const remaining = roundMoney(Math.max(0, current.total - returnedTotalAbs(purchase.id, priorReturns) - current.paidAmount));
     const pay = assertCollectionWithinRemaining(amountToPay, remaining, 'مبلغ السداد');
 
     const newPaid = roundMoney(current.paidAmount + pay);
-    const newStatus = newPaid >= current.total ? 'مكتملة' : 'آجل';
+    const newStatus = newPaid >= current.total - returnedTotalAbs(purchase.id, priorReturns) ? 'مكتملة' : 'آجل';
     const noteSuffix = clampStr(options?.notes || '', 60);
 
     const batch = writeBatch(db);
@@ -4573,6 +4615,7 @@ export async function cancelPurchaseInvoice(
     const purSnap = await getDocSmart(purRef);
     if (!purSnap.exists()) throw new Error('فاتورة الشراء غير موجودة.');
     const current = purSnap.data() as PurchaseInvoice;
+    if (current.isReturn) throw new Error('لا يمكن إلغاء مستند مرتجع مشتريات.');
     if (current.status === 'ملغاة') return;
 
     const purchaseBranchId =
@@ -4581,6 +4624,9 @@ export async function cancelPurchaseInvoice(
         : MAIN_BRANCH_ID;
     const isMainBranch = purchaseBranchId === MAIN_BRANCH_ID;
     const canTouchMainItem = isMasterOwnerCaller(uid) && isMainBranch;
+    if ((await fetchReturnDocs(uid, 'purchases', purchaseBranchId, purchase.id)).length > 0) {
+      throw new Error('لا يمكن إلغاء فاتورة عليها مرتجعات؛ أكمل الإرجاع بمرتجع مشتريات بدلاً من الإلغاء حتى لا يتضاعف خصم المخزون والمال.');
+    }
 
     const deductMap = new Map<string, number>();
     const lineNameMap = new Map<string, string>();
@@ -4753,6 +4799,483 @@ export async function cancelPurchaseInvoice(
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------- Sales / purchase returns (مرتجع مبيعات ومشتريات) ----------
+
+/** Prior return documents for an original invoice (server-confirmed). */
+async function fetchReturnDocs<T extends SaleInvoice | PurchaseInvoice>(
+  uid: string,
+  col: 'sales' | 'purchases',
+  branchId: string,
+  originalId: string,
+): Promise<T[]> {
+  const snap = await getDocsFromServer(query(
+    collection(db, 'shops', uid, col),
+    where('ownerId', '==', uid),
+    where('branchId', '==', branchId),
+    where('originalInvoiceId', '==', originalId),
+    limit(200),
+  ));
+  return snap.docs
+    .map((d) => ({ ...(d.data() as Omit<T, 'id'>), id: d.id }) as T)
+    .filter((d) => d.isReturn && d.status !== 'ملغاة');
+}
+
+/**
+ * Next SR-#### / PR-####: start after the highest existing return number,
+ * then bump past any number already reserved (create-only reservation doc
+ * in the write batch is the final cross-device guard).
+ */
+async function allocateReturnNumber(
+  uid: string,
+  kind: InvoiceKind,
+  prefix: 'SR' | 'PR',
+  col: 'sales' | 'purchases',
+  branchId: string,
+): Promise<string> {
+  let candidate = `${prefix}-0001`;
+  try {
+    const snap = await getDocsFromServer(query(
+      collection(db, 'shops', uid, col),
+      where('ownerId', '==', uid),
+      where('branchId', '==', branchId),
+      where('isReturn', '==', true),
+      limit(1000),
+    ));
+    candidate = nextReturnNumber(
+      prefix,
+      snap.docs.map((d) => d.data() as { invoiceNumber?: string }),
+    );
+  } catch { /* reservation bump below still finds a free number */ }
+  let seq = Number(candidate.slice(3)) || 1;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const number = `${prefix}-${String(seq).padStart(4, '0')}`;
+    try {
+      const resSnap = await getDoc(
+        doc(db, 'shops', uid, 'invoiceNumbers', invoiceReservationDocId(kind, number)),
+      );
+      if (!resSnap.exists()) return number;
+    } catch {
+      return number; // old rules: reservation unreadable, batch write decides
+    }
+    seq += 1;
+  }
+  throw new Error('تعذر تخصيص رقم مرتجع جديد. حاول مرة أخرى.');
+}
+
+export interface ReturnResult {
+  returnId: string;
+  returnNumber: string;
+  refund: number;
+  balanceReduction: number;
+  totalAbs: number;
+}
+
+export async function createSaleReturn(
+  uid: string,
+  params: {
+    saleId: string;
+    lines: ReturnLineRequest[];
+    reason?: string;
+    refundMethod?: PaymentMethod;
+    shiftId?: string;
+    actor?: AuditActor;
+  },
+): Promise<ReturnResult> {
+  assertNotReadOnly();
+  if (isLocalOfflineUid(uid)) {
+    // Validate + compute from the local snapshot first, restore FEFO
+    // batches/ingredients (partial cap), then save the return document.
+    const snap = readLocalDbSnapshot();
+    const current = snap.sales.find((x) => x.id === params.saleId);
+    if (!current) throw new Error('الفاتورة الأصلية غير موجودة.');
+    const existing = snap.sales.filter(
+      (x) => x.isReturn && x.originalInvoiceId === current.id && x.status !== 'ملغاة',
+    );
+    const comp = computeSaleReturn(current, existing, params.lines);
+    const returnNumber = nextReturnNumber('SR', snap.sales);
+    await restoreBatchesForCancelledSale(uid, current.id, current.invoiceNumber, {
+      qtyByItem: comp.qtyByItem,
+      shareCum: comp.shareCum,
+      returnNumber,
+    });
+    return createLocalSaleReturn({ ...params, returnNumber });
+  }
+
+  const path = `shops/${uid}/sales`;
+  try {
+    const saleRef = doc(db, 'shops', uid, 'sales', params.saleId);
+    const saleSnap = await getDocSmart(saleRef);
+    if (!saleSnap.exists()) throw new Error('الفاتورة الأصلية غير موجودة.');
+    const current = { ...(saleSnap.data() as Omit<SaleInvoice, 'id'>), id: saleSnap.id } as SaleInvoice;
+    const branchId = current.branchId && isConcreteBranchId(current.branchId)
+      ? current.branchId : MAIN_BRANCH_ID;
+    const isMainBranch = branchId === MAIN_BRANCH_ID;
+    const canTouchMainItem = isMasterOwnerCaller(uid) && isMainBranch;
+
+    const existing = await fetchReturnDocs<SaleInvoice>(uid, 'sales', branchId, current.id);
+    const comp = computeSaleReturn(current, existing, params.lines);
+    const returnNumber = await allocateReturnNumber(uid, 'sale', 'SR', 'sales', branchId);
+    const returnId = generateId('sret');
+
+    // FEFO batch / recipe-ingredient restore plan (partial), read-only.
+    const restorePlan = await planCloudRestoreForCancelledSale(
+      uid, current.id, current.invoiceNumber, branchId,
+      { qtyByItem: comp.qtyByItem, shareCum: comp.shareCum, returnNumber },
+    );
+    const ingredientAdd = restorePlan?.ingredientAdd ?? new Map<string, number>();
+
+    const itemIds = Array.from(new Set([...comp.qtyByItem.keys(), ...ingredientAdd.keys()]));
+    const itemSnaps = await Promise.all(
+      itemIds.map((id) => getDocSmart(doc(db, 'shops', uid, 'items', id))),
+    );
+    const kindByItemId = new Map<string, string | undefined>();
+    itemSnaps.forEach((snap) => {
+      if (snap.exists()) kindByItemId.set(snap.id, (snap.data() as FishItem).itemKind);
+    });
+    const restoreMap = new Map<string, number>();
+    for (const line of comp.lines) {
+      if (line.skipStock || kindByItemId.get(line.itemId) === 'طبق بيع') continue;
+      restoreMap.set(line.itemId, roundQty((restoreMap.get(line.itemId) || 0) + line.qty));
+    }
+    for (const [itemId, add] of ingredientAdd.entries()) {
+      restoreMap.set(itemId, roundQty((restoreMap.get(itemId) || 0) + add));
+    }
+    const branchStockMap = new Map<string, number>();
+    if (!isMainBranch) {
+      const bSnaps = await Promise.all(
+        itemIds.map((id) =>
+          getDocSmart(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, id)))),
+      );
+      bSnaps.forEach((bSnap, idx) => {
+        if (bSnap.exists()) {
+          const qty = Number((bSnap.data() as { stockQty?: unknown }).stockQty);
+          if (Number.isFinite(qty)) branchStockMap.set(itemIds[idx], roundQty(qty));
+        }
+      });
+    }
+    assertCancelDoesNotCreateFractionalStock(
+      itemSnaps.flatMap((snap, idx) => {
+        if (!snap.exists()) return [];
+        const itemData = snap.data() as FishItem;
+        const addQty = restoreMap.get(itemIds[idx]) || 0;
+        if (!addQty) return [];
+        return [{
+          itemName: itemData.name || itemIds[idx],
+          unit: itemData.unit,
+          prevQty: isMainBranch ? roundQty(itemData.stockQty) : branchStockMap.get(itemIds[idx]) ?? 0,
+          deltaQty: addQty,
+        }];
+      }),
+      'مرتجع المبيعات',
+    );
+
+    const currency = clampStr(current.currency || '', SCHEMA_LIMITS.CURRENCY_MAX)
+      || (await resolveShopCurrency(uid));
+    const batch = writeBatch(db);
+    restorePlan?.applyToBatch(batch, new Set(ingredientAdd.keys()));
+    itemSnaps.forEach((snap, idx) => {
+      if (!snap.exists()) return;
+      const itemData = snap.data() as FishItem;
+      const itemId = itemIds[idx];
+      const addQty = restoreMap.get(itemId) || 0;
+      if (!addQty) return;
+      const prevQty = isMainBranch ? roundQty(itemData.stockQty) : branchStockMap.get(itemId) ?? 0;
+      const nextQty = roundQty(prevQty + addQty);
+      if (canTouchMainItem) {
+        batch.update(snap.ref, { stockQty: nextQty, updatedAt: serverTimestamp() });
+      }
+      batch.set(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, itemId)), {
+        ownerId: uid,
+        branchId,
+        itemId,
+        itemName: itemData.name.slice(0, 100),
+        unit: validUnitOrDefault(itemData.unit),
+        stockQty: nextQty,
+        minStock: Math.max(0, Math.min(100_000, Number(itemData.minStock) || 0)),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    batch.set(doc(db, 'shops', uid, 'sales', returnId), {
+      ownerId: uid,
+      branchId,
+      invoiceNumber: returnNumber,
+      ...(current.customerId ? { customerId: current.customerId } : {}),
+      customerName: current.customerName,
+      customerPhone: current.customerPhone,
+      items: comp.lines,
+      subtotal: comp.subtotal,
+      serviceFee: comp.serviceFee,
+      discount: comp.discount,
+      total: comp.total,
+      totalCost: comp.totalCost,
+      paidAmount: comp.paidAmount,
+      paymentMethod: comp.refund > 0 ? (params.refundMethod || 'نقدي') : 'آجل',
+      status: 'مكتملة',
+      notes: clampStr(params.reason || `مرتجع من فاتورة ${current.invoiceNumber}`, SCHEMA_LIMITS.NOTES_MAX),
+      invoiceDate: todayDateStr(),
+      ...(params.shiftId ? { shiftId: clampStr(params.shiftId, 128) } : { noShift: true }),
+      subtotalBeforeTax: comp.subtotalBeforeTax,
+      taxAmount: comp.taxAmount,
+      ...(current.taxRate !== undefined ? { taxRate: current.taxRate } : {}),
+      ...(current.taxInclusive !== undefined ? { taxInclusive: current.taxInclusive } : {}),
+      deliveryFee: comp.deliveryFee,
+      currency,
+      ...(current.market ? { market: current.market } : {}),
+      isReturn: true,
+      originalInvoiceId: current.id,
+      originalInvoiceNumber: current.invoiceNumber,
+      createdIso: new Date().toISOString(),
+      ...(params.actor?.name ? { cashierName: clampStr(params.actor.name, SCHEMA_LIMITS.STAFF_NAME_MAX) } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    addInvoiceNumberReservation(batch, uid, 'sale', branchId, returnNumber, returnId);
+
+    if (comp.refund > 0) {
+      batch.set(doc(db, 'shops', uid, 'treasury', generateId('tx')), {
+        ownerId: uid,
+        branchId,
+        type: 'منصرف',
+        category: 'استرداد',
+        amount: comp.refund,
+        paymentMethod: params.refundMethod || 'نقدي',
+        description: clampStr(
+          `مرتجع مبيعات ${returnNumber} من فاتورة ${current.invoiceNumber} - ${current.customerName}`,
+          SCHEMA_LIMITS.TX_DESC_MAX,
+        ),
+        referenceType: 'sale',
+        referenceId: returnId,
+        txDate: todayDateStr(),
+        ...(params.shiftId ? { shiftId: clampStr(params.shiftId, 128) } : {}),
+        currency,
+        createdAt: serverTimestamp(),
+      });
+    }
+    addAuditLogToBatch(batch, uid, {
+      actor: params.actor,
+      branchId,
+      action: 'إلغاء',
+      entityType: 'فاتورة مبيعات',
+      entityId: returnId,
+      entityLabel: `${returnNumber} — مرتجع من ${current.invoiceNumber}`,
+      details: `مرتجع مبيعات بقيمة ${Math.abs(comp.total)} (رد ${comp.refund} وتخفيض مستحق ${comp.receivableReduction}) واسترجاع الكميات للمخزون`,
+    });
+    await commitFirestoreWrite(batch.commit());
+    return {
+      returnId, returnNumber, refund: comp.refund,
+      balanceReduction: comp.receivableReduction, totalAbs: Math.abs(comp.total),
+    };
+  } catch (error) {
+    if (isValidationError(error)) throw error;
+    if (error instanceof Error && /مرتجع|الفاتورة الأصلية/.test(error.message)) throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createPurchaseReturn(
+  uid: string,
+  params: {
+    purchaseId: string;
+    lines: ReturnLineRequest[];
+    reason?: string;
+    refundMethod?: PaymentMethod;
+    actor?: AuditActor;
+  },
+): Promise<ReturnResult> {
+  assertNotReadOnly();
+  if (isLocalOfflineUid(uid)) {
+    // Validate stock from the snapshot before deducting batches, so a
+    // rejected return leaves batches untouched.
+    const snap = readLocalDbSnapshot();
+    const current = snap.purchases.find((x) => x.id === params.purchaseId);
+    if (!current) throw new Error('فاتورة الشراء الأصلية غير موجودة.');
+    const existing = snap.purchases.filter(
+      (x) => x.isReturn && x.originalInvoiceId === current.id && x.status !== 'ملغاة',
+    );
+    const comp = computePurchaseReturn(current, existing, params.lines);
+    const branchId = current.branchId && isConcreteBranchId(current.branchId)
+      ? current.branchId : MAIN_BRANCH_ID;
+    for (const [itemId, subQty] of comp.qtyByItem.entries()) {
+      const item = snap.items.find((i) => i.id === itemId);
+      if (!item) throw new Error('أحد أصناف المرتجع غير موجود بالمخزون الحالي؛ لا يمكن إرجاعه. لم يتم حفظ أي شيء.');
+      const entry = snap.branchStock.find((e) => e.branchId === branchId && e.itemId === itemId);
+      const available = entry ? entry.stockQty : branchId === MAIN_BRANCH_ID ? item.stockQty : 0;
+      if (roundQty(subQty) > roundQty(available) + 0.0005) {
+        throw new Error(
+          `لا يمكن عمل مرتجع مشتريات لأن المخزون المتاح من «${item.name}» (${roundQty(available)} ${item.unit}) أقل من كمية المرتجع (${roundQty(subQty)} ${item.unit}) بعد بيع أو استهلاك جزء منها. لم يتم تعديل أي شيء.`,
+        );
+      }
+    }
+    const returnNumber = nextReturnNumber('PR', snap.purchases);
+    const returnId = generateId('pret');
+    deductLocalBatchesForPurchaseReturn({
+      purchaseId: current.id,
+      returnId,
+      returnNumber,
+      qtyByItem: comp.qtyByItem,
+      branchId,
+    });
+    return createLocalPurchaseReturn({ ...params, returnId, returnNumber });
+  }
+
+  const path = `shops/${uid}/purchases`;
+  try {
+    const purRef = doc(db, 'shops', uid, 'purchases', params.purchaseId);
+    const purSnap = await getDocSmart(purRef);
+    if (!purSnap.exists()) throw new Error('فاتورة الشراء الأصلية غير موجودة.');
+    const current = { ...(purSnap.data() as Omit<PurchaseInvoice, 'id'>), id: purSnap.id } as PurchaseInvoice;
+    const branchId = current.branchId && isConcreteBranchId(current.branchId)
+      ? current.branchId : MAIN_BRANCH_ID;
+    const isMainBranch = branchId === MAIN_BRANCH_ID;
+    const canTouchMainItem = isMasterOwnerCaller(uid) && isMainBranch;
+
+    const existing = await fetchReturnDocs<PurchaseInvoice>(uid, 'purchases', branchId, current.id);
+    const comp = computePurchaseReturn(current, existing, params.lines);
+    const returnNumber = await allocateReturnNumber(uid, 'purchase', 'PR', 'purchases', branchId);
+    const returnId = generateId('pret');
+
+    const itemIds = Array.from(comp.qtyByItem.keys());
+    const itemSnaps = await Promise.all(
+      itemIds.map((id) => getDocSmart(doc(db, 'shops', uid, 'items', id))),
+    );
+    const branchStockMap = new Map<string, number>();
+    if (!isMainBranch) {
+      const bSnaps = await Promise.all(
+        itemIds.map((id) =>
+          getDocSmart(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, id)))),
+      );
+      bSnaps.forEach((bSnap, idx) => {
+        if (bSnap.exists()) {
+          const qty = Number((bSnap.data() as { stockQty?: unknown }).stockQty);
+          if (Number.isFinite(qty)) branchStockMap.set(itemIds[idx], roundQty(qty));
+        }
+      });
+    }
+    const stockChecks: PurchaseStockCheckInput[] = [];
+    itemSnaps.forEach((snap, idx) => {
+      const itemId = itemIds[idx];
+      if (!snap.exists()) {
+        throw new Error('أحد أصناف المرتجع غير موجود بالمخزون الحالي؛ لا يمكن إرجاعه. لم يتم حفظ أي شيء.');
+      }
+      const itemData = snap.data() as FishItem;
+      stockChecks.push({
+        itemId,
+        itemName: itemData.name || itemId,
+        requiredQty: comp.qtyByItem.get(itemId) || 0,
+        availableQty: isMainBranch ? roundQty(itemData.stockQty) : branchStockMap.get(itemId) ?? 0,
+      });
+    });
+    assertCancelDoesNotCreateFractionalStock(
+      stockChecks.map((c) => {
+        const snap = itemSnaps[itemIds.indexOf(c.itemId)];
+        const itemData = snap.data() as FishItem;
+        return { itemName: c.itemName, unit: itemData.unit, prevQty: c.availableQty, deltaQty: -c.requiredQty };
+      }),
+      'مرتجع المشتريات',
+    );
+    const stockCheck = validatePurchaseCancelStock(stockChecks);
+    if (!stockCheck.ok) {
+      throw new Error(stockCheck.message.replace('إلغاء فاتورة الشراء', 'مرتجع المشتريات'));
+    }
+
+    const batchPlan = await planCloudBatchesForPurchaseReturn({
+      uid, purchaseId: current.id, returnId, returnNumber,
+      qtyByItem: comp.qtyByItem, branchId,
+    });
+    const currency = clampStr(current.currency || '', SCHEMA_LIMITS.CURRENCY_MAX)
+      || (await resolveShopCurrency(uid));
+    const batch = writeBatch(db);
+    batchPlan?.applyToBatch(batch);
+    itemSnaps.forEach((snap, idx) => {
+      const itemData = snap.data() as FishItem;
+      const itemId = itemIds[idx];
+      const subQty = comp.qtyByItem.get(itemId) || 0;
+      const prevQty = isMainBranch ? roundQty(itemData.stockQty) : branchStockMap.get(itemId) ?? 0;
+      const nextQty = roundQty(prevQty - subQty);
+      if (canTouchMainItem) {
+        batch.update(snap.ref, { stockQty: nextQty, updatedAt: serverTimestamp() });
+      }
+      batch.set(doc(db, 'shops', uid, 'branchStock', makeBranchStockDocId(branchId, itemId)), {
+        ownerId: uid,
+        branchId,
+        itemId,
+        itemName: itemData.name.slice(0, 100),
+        unit: validUnitOrDefault(itemData.unit),
+        stockQty: nextQty,
+        minStock: Math.max(0, Math.min(100_000, Number(itemData.minStock) || 0)),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    batch.set(doc(db, 'shops', uid, 'purchases', returnId), {
+      ownerId: uid,
+      branchId,
+      invoiceNumber: returnNumber,
+      ...(current.supplierId ? { supplierId: current.supplierId } : {}),
+      supplierName: current.supplierName,
+      supplierPhone: current.supplierPhone,
+      items: comp.lines,
+      total: comp.total,
+      paidAmount: comp.paidAmount,
+      paymentMethod: comp.refund > 0 ? (params.refundMethod || 'نقدي') : 'آجل',
+      status: 'مكتملة',
+      notes: clampStr(params.reason || `مرتجع من فاتورة ${current.invoiceNumber}`, SCHEMA_LIMITS.NOTES_MAX),
+      invoiceDate: todayDateStr(),
+      subtotalBeforeTax: comp.subtotalBeforeTax,
+      taxAmount: comp.taxAmount,
+      ...(current.taxRate !== undefined ? { taxRate: current.taxRate } : {}),
+      ...(current.taxInclusive !== undefined ? { taxInclusive: current.taxInclusive } : {}),
+      currency,
+      ...(current.market ? { market: current.market } : {}),
+      isReturn: true,
+      originalInvoiceId: current.id,
+      originalInvoiceNumber: current.invoiceNumber,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    addInvoiceNumberReservation(batch, uid, 'purchase', branchId, returnNumber, returnId);
+
+    if (comp.refund > 0) {
+      batch.set(doc(db, 'shops', uid, 'treasury', generateId('tx')), {
+        ownerId: uid,
+        branchId,
+        type: 'وارد',
+        category: 'استرداد',
+        amount: comp.refund,
+        paymentMethod: params.refundMethod || 'نقدي',
+        description: clampStr(
+          `مرتجع مشتريات ${returnNumber} من فاتورة ${current.invoiceNumber} - ${current.supplierName}`,
+          SCHEMA_LIMITS.TX_DESC_MAX,
+        ),
+        referenceType: 'purchase',
+        referenceId: returnId,
+        txDate: todayDateStr(),
+        currency,
+        createdAt: serverTimestamp(),
+      });
+    }
+    addAuditLogToBatch(batch, uid, {
+      actor: params.actor,
+      branchId,
+      action: 'إلغاء',
+      entityType: 'فاتورة مشتريات',
+      entityId: returnId,
+      entityLabel: `${returnNumber} — مرتجع من ${current.invoiceNumber}`,
+      details: `مرتجع مشتريات بقيمة ${Math.abs(comp.total)} (استرداد ${comp.refund} وتخفيض مستحق للمورد ${comp.payableReduction}) وخصم الكميات من المخزون`,
+    });
+    await commitFirestoreWrite(batch.commit());
+    return {
+      returnId, returnNumber, refund: comp.refund,
+      balanceReduction: comp.payableReduction, totalAbs: Math.abs(comp.total),
+    };
+  } catch (error) {
+    if (isValidationError(error)) throw error;
+    if (error instanceof Error && /مرتجع|فاتورة الشراء الأصلية|المخزون المتاح/.test(error.message)) throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -5841,6 +6364,11 @@ export async function restoreShopBackup(
       if (origId) restoredSaleIdMap.set(origId, id);
       const paymentMethod = PAYMENT_METHODS.includes(rawSale.paymentMethod) ? rawSale.paymentMethod : 'نقدي';
       const wasCancelled = rawSale.status === 'ملغاة';
+      const saleIsReturn = rawSale.isReturn === true;
+      const saleMoney = (v: unknown) => {
+        const n = roundMoney(Number(v) || 0);
+        return saleIsReturn ? Math.max(-10000000, Math.min(0, n)) : Math.max(0, n);
+      };
       const initialStatus = rawSale.status === 'آجل' ? 'آجل' : 'مكتملة';
       const mappedCustomerId = rawSale.customerId
         ? restoredPartyIdMap.get(String(rawSale.customerId)) || String(rawSale.customerId)
@@ -5866,12 +6394,12 @@ export async function restoreShopBackup(
           customerName: clampStr(String(rawSale.customerName || ''), SCHEMA_LIMITS.PARTY_NAME_MAX) || 'عميل نقدي',
           customerPhone: clampStr(String(rawSale.customerPhone || ''), SCHEMA_LIMITS.PHONE_MAX),
           items: rawSale.items.slice(0, SCHEMA_LIMITS.MAX_INVOICE_LINES),
-          subtotal: roundMoney(Math.max(0, Number(rawSale.subtotal) || 0)),
-          serviceFee: roundMoney(Math.max(0, Number(rawSale.serviceFee) || 0)),
-          discount: roundMoney(Math.max(0, Number(rawSale.discount) || 0)),
-          total: roundMoney(Math.max(0, Number(rawSale.total) || 0)),
-          totalCost: roundMoney(Math.max(0, Number(rawSale.totalCost) || 0)),
-          paidAmount: roundMoney(Math.max(0, Number(rawSale.paidAmount) || 0)),
+          subtotal: saleMoney(rawSale.subtotal),
+          serviceFee: saleMoney(rawSale.serviceFee),
+          discount: saleMoney(rawSale.discount),
+          total: saleMoney(rawSale.total),
+          totalCost: saleMoney(rawSale.totalCost),
+          paidAmount: saleMoney(rawSale.paidAmount),
           paymentMethod,
           status: initialStatus,
           notes: clampStr(String(rawSale.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
@@ -5881,15 +6409,15 @@ export async function restoreShopBackup(
           ...(validOrderTypes.includes(rawSale.orderType as OrderType) ? { orderType: rawSale.orderType } : {}),
           ...(rawSale.tableName !== undefined ? { tableName: clampStr(String(rawSale.tableName), 60) } : {}),
           ...(rawSale.subtotalBeforeTax !== undefined
-            ? { subtotalBeforeTax: roundMoney(Math.max(0, Number(rawSale.subtotalBeforeTax) || 0)) }
+            ? { subtotalBeforeTax: saleMoney(rawSale.subtotalBeforeTax) }
             : {}),
-          ...(rawSale.taxAmount !== undefined ? { taxAmount: roundMoney(Math.max(0, Number(rawSale.taxAmount) || 0)) } : {}),
+          ...(rawSale.taxAmount !== undefined ? { taxAmount: saleMoney(rawSale.taxAmount) } : {}),
           ...(rawSale.taxRate !== undefined
             ? { taxRate: roundMoney(Math.max(0, Math.min(50, Number(rawSale.taxRate) || 0))) }
             : {}),
           ...(rawSale.taxInclusive !== undefined ? { taxInclusive: Boolean(rawSale.taxInclusive) } : {}),
           ...(rawSale.deliveryFee !== undefined
-            ? { deliveryFee: roundMoney(Math.max(0, Number(rawSale.deliveryFee) || 0)) }
+            ? { deliveryFee: saleMoney(rawSale.deliveryFee) }
             : {}),
           ...(rawSale.deliveryPlatformName !== undefined
             ? { deliveryPlatformName: clampStr(String(rawSale.deliveryPlatformName || ''), 40) }
@@ -5944,6 +6472,17 @@ export async function restoreShopBackup(
           ...(rawSale.etaResponseMessage
             ? { etaResponseMessage: clampStr(String(rawSale.etaResponseMessage), 300) }
             : {}),
+          ...(saleIsReturn
+            ? {
+                isReturn: true,
+                originalInvoiceId: clampStr(
+                  restoredSaleIdMap.get(String(rawSale.originalInvoiceId || '')) ||
+                    String(rawSale.originalInvoiceId || ''),
+                  128,
+                ),
+                originalInvoiceNumber: clampStr(String(rawSale.originalInvoiceNumber || ''), 40),
+              }
+            : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -5970,6 +6509,11 @@ export async function restoreShopBackup(
       if (origId) restoredPurchaseIdMap.set(origId, id);
       const paymentMethod = PAYMENT_METHODS.includes(rawPur.paymentMethod) ? rawPur.paymentMethod : 'نقدي';
       const wasCancelled = rawPur.status === 'ملغاة';
+      const purIsReturn = rawPur.isReturn === true;
+      const purMoney = (v: unknown) => {
+        const n = roundMoney(Number(v) || 0);
+        return purIsReturn ? Math.max(-10000000, Math.min(0, n)) : Math.max(0, n);
+      };
       const initialStatus = rawPur.status === 'آجل' ? 'آجل' : 'مكتملة';
       const mappedSupplierId = rawPur.supplierId
         ? restoredPartyIdMap.get(String(rawPur.supplierId)) || String(rawPur.supplierId)
@@ -5995,16 +6539,16 @@ export async function restoreShopBackup(
           supplierName: clampStr(String(rawPur.supplierName || ''), SCHEMA_LIMITS.PARTY_NAME_MAX) || 'مورد',
           supplierPhone: clampStr(String(rawPur.supplierPhone || ''), SCHEMA_LIMITS.PHONE_MAX),
           items: rawPur.items.slice(0, SCHEMA_LIMITS.MAX_INVOICE_LINES),
-          total: roundMoney(Math.max(0, Number(rawPur.total) || 0)),
-          paidAmount: roundMoney(Math.max(0, Number(rawPur.paidAmount) || 0)),
+          total: purMoney(rawPur.total),
+          paidAmount: purMoney(rawPur.paidAmount),
           paymentMethod,
           status: initialStatus,
           notes: clampStr(String(rawPur.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
           invoiceDate: sanitizeDateStr(rawPur.invoiceDate),
           ...(rawPur.subtotalBeforeTax !== undefined
-            ? { subtotalBeforeTax: roundMoney(Math.max(0, Number(rawPur.subtotalBeforeTax) || 0)) }
+            ? { subtotalBeforeTax: purMoney(rawPur.subtotalBeforeTax) }
             : {}),
-          ...(rawPur.taxAmount !== undefined ? { taxAmount: roundMoney(Math.max(0, Number(rawPur.taxAmount) || 0)) } : {}),
+          ...(rawPur.taxAmount !== undefined ? { taxAmount: purMoney(rawPur.taxAmount) } : {}),
           ...(rawPur.taxRate !== undefined
             ? { taxRate: roundMoney(Math.max(0, Math.min(50, Number(rawPur.taxRate) || 0))) }
             : {}),
@@ -6013,6 +6557,17 @@ export async function restoreShopBackup(
             : {}),
           ...(rawCur ? { currency: rawCur } : {}),
           ...(rawMkt ? { market: rawMkt } : {}),
+          ...(purIsReturn
+            ? {
+                isReturn: true,
+                originalInvoiceId: clampStr(
+                  restoredPurchaseIdMap.get(String(rawPur.originalInvoiceId || '')) ||
+                    String(rawPur.originalInvoiceId || ''),
+                  128,
+                ),
+                originalInvoiceNumber: clampStr(String(rawPur.originalInvoiceNumber || ''), 40),
+              }
+            : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });

@@ -423,9 +423,9 @@ export function ReportsView({
     const outputVat = roundMoney(outputVatByCur.reduce((a, b) => a + b.amount, 0));
     const purchasesBeforeTax = roundMoney(purchasesBeforeTaxByCur.reduce((a, b) => a + b.amount, 0));
     const inputVat = roundMoney(inputVatByCur.reduce((a, b) => a + b.amount, 0));
-    const taxedSalesRows = activeSales.filter((s) => getInvoiceTaxAmount(s) > 0);
-    const untaxedSalesRows = activeSales.filter((s) => getInvoiceTaxAmount(s) <= 0);
-    const taxedPurchasesCount = activePurchases.filter((p) => getInvoiceTaxAmount(p) > 0).length;
+    const taxedSalesRows = activeSales.filter((s) => getInvoiceTaxAmount(s) !== 0);
+    const untaxedSalesRows = activeSales.filter((s) => getInvoiceTaxAmount(s) === 0);
+    const taxedPurchasesCount = activePurchases.filter((p) => getInvoiceTaxAmount(p) !== 0).length;
 
     return {
       salesCount: activeSales.length,
@@ -662,9 +662,10 @@ export function ReportsView({
           revenue: 0,
           cost: 0,
         };
-        existing.qty += line.qty;
+        const sign = s.isReturn ? -1 : 1;
+        existing.qty += sign * line.qty;
         existing.revenue += getSaleLineNetRevenue(s, line);
-        existing.cost += line.qty * line.costPrice;
+        existing.cost += sign * line.qty * line.costPrice;
         itemStatsMap.set(key, existing);
       }
     }
@@ -691,7 +692,7 @@ export function ReportsView({
     const itemCostByCur = sumByCurrency(topItems, shop.currency, (r) => r.cost);
     const itemProfitByCur = sumByCurrency(topItems, shop.currency, (r) => r.profit);
     const invoiceDiscountByCur = sumByCurrency(activeSales, shop.currency, (sale) =>
-      Math.max(0, sale.discount || 0),
+      sale.discount || 0,
     );
     const feesAndRoundingByCur: CurrencyAmount[] = salesCurrencies.map((currency) => ({
       currency,

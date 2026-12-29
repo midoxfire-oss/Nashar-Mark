@@ -147,10 +147,12 @@ export function buildItemSalesReport(params: {
         totalCost: 0,
         invoiceIds: new Set<string>(),
       };
-      bucket.soldQty = roundQty(bucket.soldQty + qty);
+      // Return documents: qty stays positive, money negative — net both.
+      const sign = sale.isReturn ? -1 : 1;
+      bucket.soldQty = roundQty(bucket.soldQty + sign * qty);
       bucket.grossRevenue = roundMoney(bucket.grossRevenue + (Number(line.lineTotal) || 0));
       bucket.netRevenue = roundMoney(bucket.netRevenue + getSaleLineNetRevenue(sale, line));
-      bucket.totalCost = roundMoney(bucket.totalCost + qty * (Number(line.costPrice) || 0));
+      bucket.totalCost = roundMoney(bucket.totalCost + sign * qty * (Number(line.costPrice) || 0));
       bucket.invoiceIds.add(sale.id);
       buckets.set(key, bucket);
       soldItemIds.add(line.itemId);
