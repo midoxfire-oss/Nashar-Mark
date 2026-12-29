@@ -131,6 +131,10 @@ ok('bounce cleared: invoice paid back to 200, customer owes 800 again',
 await setChequeStatus(UID, inCheque.id, 'bounce');
 ok('bounce twice idempotent', state().treasury.length === 2 && treasuryNet() === 0);
 await throwsAr('clear bounced cheque forbidden', () => setChequeStatus(UID, inCheque.id, 'clear'));
+await throwsAr('cancel bounced cheque forbidden (no exit from bounced)', () =>
+  setChequeStatus(UID, inCheque.id, 'cancel'));
+ok('bounce-after-collection reversal description says بعد التحصيل',
+  state().treasury.some((t: any) => t.id === `chqtx-${inCheque.id}-rev` && t.description.includes('ارتد بعد التحصيل')));
 
 // Outgoing cheque to supplier.
 const outCheque = await createCheque(UID, {
@@ -143,6 +147,25 @@ await setChequeStatus(UID, outCheque.id, 'clear');
 ok('outgoing clear: منصرف 800 bank, purchase paid in full, payable 0',
   treasuryNet() === -800 && state().purchases[0].paidAmount === 800 &&
   state().purchases[0].status === 'مكتملة' && suppLedger().payableBalance === 0);
+await throwsAr('cancel paid outgoing cheque forbidden (bounce after payout instead)', () =>
+  setChequeStatus(UID, outCheque.id, 'cancel'));
+
+// Bounce after payout reverses bank + purchase + supplier debt exactly once.
+const outBounced = await setChequeStatus(UID, outCheque.id, 'bounce');
+ok('bounce after payout: status مرتد, reversal وارد 800, net treasury back to 0',
+  outBounced.status === 'مرتد' && outBounced.reversalTxId === `chqtx-${outCheque.id}-rev` &&
+  state().treasury.some((t: any) => t.id === `chqtx-${outCheque.id}-rev` && t.type === 'وارد' &&
+    t.amount === 800 && t.paymentMethod === 'تحويل بنكي' && t.description.includes('ارتد بعد الصرف')) &&
+  treasuryNet() === 0);
+ok('bounce after payout: purchase unpaid again, supplier payable back to 800',
+  state().purchases[0].paidAmount === 0 && state().purchases[0].status === 'آجل' &&
+  suppLedger().payableBalance === 800);
+const txAfterOutBounce = state().treasury.length;
+await setChequeStatus(UID, outCheque.id, 'bounce');
+ok('bounce after payout twice idempotent: no duplicate reversal',
+  state().treasury.length === txAfterOutBounce && treasuryNet() === 0 &&
+  suppLedger().payableBalance === 800);
+await throwsAr('clear outgoing bounced cheque forbidden', () => setChequeStatus(UID, outCheque.id, 'clear'));
 
 // Bounce/cancel while pending: no movement.
 const pendingBounce = await createCheque(UID, {
@@ -158,6 +181,8 @@ const pendingCancel = await createCheque(UID, {
 });
 await setChequeStatus(UID, pendingCancel.id, 'cancel');
 ok('cancel pending: no treasury movement', state().treasury.length === txCount);
+await throwsAr('bounce cancelled cheque forbidden (no exit from cancelled)', () =>
+  setChequeStatus(UID, pendingCancel.id, 'bounce'));
 
 // Validation + photo limits.
 await throwsAr('amount zero rejected', () => createCheque(UID, {
@@ -181,7 +206,12 @@ await throwsAr('oversized photo rejected with Arabic size message', () =>
 await throwsAr('non-image photo rejected', () => validateChequePhotoUrl('data:text/html;base64,AAAA'));
 ok('small photo accepted', validateChequePhotoUrl(photo) === photo);
 
-// Read-only licence blocks writes.
+// Read-only licence blocks writes, including bounce after collection.
+const roCheque = await createCheque(UID, {
+  direction: 'وارد', amount: 10, bankName: 'بنك', chequeNumber: '1010',
+  partyName: 'عميل حر', issueDate: '2026-12-29', dueDate: '2026-12-29',
+});
+await setChequeStatus(UID, roCheque.id, 'clear');
 setLicenseReadOnly(true);
 await throwsAr('read-only licence blocks cheque create', () => createCheque(UID, {
   direction: 'وارد', amount: 10, bankName: 'بنك', chequeNumber: '9', partyName: 'س',
@@ -189,6 +219,12 @@ await throwsAr('read-only licence blocks cheque create', () => createCheque(UID,
 }));
 await throwsAr('read-only licence blocks cheque status change', () =>
   setChequeStatus(UID, 'chq_seed', 'clear'));
+const txBeforeRoBounce = state().treasury.length;
+await throwsAr('read-only licence blocks bounce after collection', () =>
+  setChequeStatus(UID, roCheque.id, 'bounce'));
+ok('read-only bounce attempt wrote nothing',
+  state().treasury.length === txBeforeRoBounce &&
+  state().cheques.find((c: any) => c.id === roCheque.id)?.status === 'تم التحصيل');
 setLicenseReadOnly(false);
 
 // Backup round-trip of the live state keeps every cheque incl. photo.
@@ -216,6 +252,13 @@ ok('cheques section at top of treasury (above balances, entry form, movements)',
   view.indexOf('<ChequesSection') < view.indexOf('رصيد الخزينة الإجمالي') &&
   view.indexOf('<ChequesSection') < view.indexOf('تسجيل حركة خزينة يدوية') &&
   view.indexOf('<ChequesSection') < view.indexOf('دفتر حركات الخزينة'));
+const section = readFileSync(new URL('../src/components/ChequesSection.tsx', import.meta.url), 'utf8');
+ok('UI: bounce button shown on cleared cheque with clear Arabic labels + confirmation',
+  section.includes('ارتجاع بعد التحصيل') && section.includes('ارتجاع بعد الصرف') &&
+  section.includes('تأكيد الارتجاع بعد التحصيل وعكس البنك؟') &&
+  section.includes('تأكيد الارتجاع بعد الصرف وعكس البنك؟') &&
+  // bounce button is outside the pending-only block, hidden only for bounced/cancelled
+  section.includes("canEdit && c.status !== 'مرتد' && c.status !== 'ملغي'"));
 
 assert.ok(pass >= 25);
 console.log(`\n${pass} PASS`);
