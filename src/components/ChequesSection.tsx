@@ -195,7 +195,9 @@ export function ChequesSection({
         action === 'clear'
           ? `تم تحصيل الشيك ${updated.voucherNumber} في البنك وتسجيل حركة بنكية واحدة.`
           : action === 'bounce'
-            ? `تم تسجيل الشيك ${updated.voucherNumber} مرتداً${cheque.status === 'تم التحصيل' ? ' وعكس حركة البنك' : ''}.`
+            ? cheque.status === 'تم التحصيل'
+              ? `تم تسجيل ارتجاع الشيك ${updated.voucherNumber} بعد ${cheque.direction === 'وارد' ? 'التحصيل' : 'الصرف'} وعكس حركة البنك.`
+              : `تم تسجيل الشيك ${updated.voucherNumber} مرتداً.`
             : `تم إلغاء الشيك ${updated.voucherNumber}.`,
       );
     } catch (err) {
@@ -447,9 +449,15 @@ export function ChequesSection({
                   >
                     {confirmAction?.id === c.id && confirmAction.action === 'bounce'
                       ? c.status === 'تم التحصيل'
-                        ? 'تأكيد الارتداد وعكس البنك؟'
+                        ? c.direction === 'وارد'
+                          ? 'تأكيد الارتجاع بعد التحصيل وعكس البنك؟'
+                          : 'تأكيد الارتجاع بعد الصرف وعكس البنك؟'
                         : 'تأكيد الارتداد؟'
-                      : 'مرتد'}
+                      : c.status === 'تم التحصيل'
+                        ? c.direction === 'وارد'
+                          ? 'ارتجاع بعد التحصيل'
+                          : 'ارتجاع بعد الصرف'
+                        : 'مرتد'}
                   </button>
                 </div>
               )}
