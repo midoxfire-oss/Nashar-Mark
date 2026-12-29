@@ -510,6 +510,41 @@ service cloud.firestore {
     // still restricts the key set, the 7 legacy keys and
     // maxDiscountPercent are type-checked, and the client resolves any
     // non-boolean optional value fail-closed (pick() fallback false).
+    function isValidCheque(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'branchId', 'direction', 'voucherNumber', 'amount', 'currency',
+          'bankName', 'chequeNumber', 'partyName', 'issueDate', 'dueDate', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'branchId', 'direction', 'voucherNumber', 'amount', 'currency',
+          'bankName', 'chequeNumber', 'partyId', 'partyName', 'issueDate', 'dueDate',
+          'status', 'notes', 'photoUrl', 'clearedDate', 'treasuryTxId', 'reversalTxId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerFieldForWrite(data, shopId) &&
+        isValidId(data.branchId) &&
+        data.direction in ['وارد', 'صادر'] &&
+        data.voucherNumber is string && data.voucherNumber.size() >= 1 && data.voucherNumber.size() <= 20 &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+        data.bankName is string && data.bankName.size() <= 100 &&
+        data.chequeNumber is string && data.chequeNumber.size() <= 40 &&
+        (!('partyId' in data) || (data.partyId is string && data.partyId.size() <= 128)) &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100 &&
+        isValidDateStr(data.issueDate) &&
+        isValidDateStr(data.dueDate) &&
+        data.status in ['قيد التحصيل', 'تم التحصيل', 'مرتد', 'ملغي'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 350000 &&
+          data.photoUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))) &&
+        isOptionalDateStr(data, 'clearedDate') &&
+        (!('treasuryTxId' in data) || (data.treasuryTxId is string && data.treasuryTxId.size() <= 128)) &&
+        (!('reversalTxId' in data) || (data.reversalTxId is string && data.reversalTxId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStaffPermissions(perms) {
       return perms is map &&
         perms.keys().hasAll([
@@ -1281,6 +1316,33 @@ service cloud.firestore {
           'currency' in incoming() &&
           incoming().diff(existing()).affectedKeys().hasOnly(['currency']);
         allow delete: if isValidId(shopId) && isValidId(txId) &&
+          isVerifiedUser() &&
+          existing().ownerId == request.auth.uid &&
+          isShopMasterOwner(shopId);
+      }
+
+      // Cheques register (branch-isolated). A pending cheque moves no
+      // money; clearing writes one deterministic bank treasury movement.
+      match /cheques/{chequeId} {
+        allow get: if isValidId(shopId) && isValidId(chequeId) && canReadBranchScoped(shopId, existing());
+        allow list: if isShopOwnerPath(shopId) ||
+          (hasBranchAccess(shopId) && 'branchId' in existing() && existing().branchId == assignedBranchId(shopId));
+        allow create: if isValidId(shopId) && isValidId(chequeId) &&
+          isVerifiedUser() &&
+          isValidCheque(incoming(), shopId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming());
+        allow update: if isValidId(shopId) && isValidId(chequeId) &&
+          isVerifiedUser() &&
+          isValidCheque(incoming(), shopId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isOwnerOrBranchWrite(shopId, incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(
+            ['status', 'clearedDate', 'treasuryTxId', 'reversalTxId', 'updatedAt']);
+        allow delete: if isValidId(shopId) && isValidId(chequeId) &&
           isVerifiedUser() &&
           existing().ownerId == request.auth.uid &&
           isShopMasterOwner(shopId);

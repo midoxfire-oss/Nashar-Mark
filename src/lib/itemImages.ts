@@ -1,5 +1,6 @@
 import { SCHEMA_LIMITS, type BusinessType } from '../types/shop';
 import { getBusinessTypeConfig } from './businessTypes';
+import { CHEQUE_PHOTO_MAX_CHARS } from './cheques';
 
 export type ItemImagePresetKey =
   | 'tilapia_nile'
@@ -255,6 +256,42 @@ export async function compressUploadedImageFile(file: File): Promise<string> {
     }
 
     throw new Error('حجم الصورة كبير جداً بعد الضغط، يرجى اختيار صورة أصغر.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+// Cheque photo: keep the whole cheque legible (no square crop), cap the
+// long side at 1280px and step quality/size down until it fits the stored
+// photo cap, so it survives local storage, cloud doc and backups.
+export async function compressChequePhotoFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('يرجى اختيار ملف صورة صالح (JPG أو PNG أو WebP).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const imageEl = new Image();
+      imageEl.onload = () => resolve(imageEl);
+      imageEl.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+      imageEl.src = objectUrl;
+    });
+    for (const maxSide of [1280, 1024, 800, 640]) {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('متصفحك لا يدعم ضغط الصور.');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.82, 0.68, 0.54, 0.42]) {
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length <= CHEQUE_PHOTO_MAX_CHARS) return dataUrl;
+      }
+    }
+    throw new Error('حجم صورة الشيك كبير جداً بعد الضغط. صوّر الشيك من مسافة أقرب أو اختر صورة أصغر.');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

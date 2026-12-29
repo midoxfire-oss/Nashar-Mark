@@ -167,6 +167,7 @@ import {
   saveStaffUser,
   seedSampleFishCatalog,
   subscribeAuditLogs,
+  subscribeCheques,
   subscribeClosings,
   subscribeItems,
   subscribeParties,
@@ -189,6 +190,7 @@ import type {
   BranchStockEntry,
   BusinessType,
   CashierShift,
+  ChequeRecord,
   ClosingRecord,
   DeliveryPlatformOrder,
   DishRecipe,
@@ -322,6 +324,7 @@ function MainWorkspace({
   const [sales, setSales] = useState<SaleInvoice[]>([]);
   const [purchases, setPurchases] = useState<PurchaseInvoice[]>([]);
   const [treasury, setTreasury] = useState<TreasuryTransaction[]>([]);
+  const [cheques, setCheques] = useState<ChequeRecord[]>([]);
   const [staff, setStaff] = useState<StaffUser[]>([]);
   const [staffLoaded, setStaffLoaded] = useState(false);
   const [loadedCollections, setLoadedCollections] = useState<ReadonlySet<string>>(new Set());
@@ -548,6 +551,7 @@ function MainWorkspace({
       unsubs.push(subscribeSales(uid, (rows) => { setSales(rows); setLoadedCollections((prev) => prev.has('sales') ? prev : new Set(prev).add('sales')); }, branchQueryFilter));
       unsubs.push(subscribePurchases(uid, (rows) => { setPurchases(rows); setLoadedCollections((prev) => prev.has('purchases') ? prev : new Set(prev).add('purchases')); }, branchQueryFilter));
       unsubs.push(subscribeTreasury(uid, (rows) => { setTreasury(rows); setLoadedCollections((prev) => prev.has('treasury') ? prev : new Set(prev).add('treasury')); }, branchQueryFilter));
+      unsubs.push(subscribeCheques(uid, (rows) => { setCheques(rows); setLoadedCollections((prev) => prev.has('cheques') ? prev : new Set(prev).add('cheques')); }, branchQueryFilter));
       unsubs.push(
         subscribeStaff(uid, (rows) => {
           setStaff(rows);
@@ -649,6 +653,10 @@ function MainWorkspace({
   const visibleTreasury = useMemo(
     () => filterByBranch(treasury, effectiveFilterBranchId),
     [treasury, effectiveFilterBranchId],
+  );
+  const visibleCheques = useMemo(
+    () => filterByBranch(cheques, effectiveFilterBranchId),
+    [cheques, effectiveFilterBranchId],
   );
   const visibleStocktakes = useMemo(
     () => filterByBranch(stocktakes, effectiveFilterBranchId),
@@ -951,7 +959,7 @@ function MainWorkspace({
       // Paged cloud fetch: in-memory lists are capped subscriptions.
       const snapshot = localMode
         ? { ...createBackupSnapshot({
-            shop, items, parties, stocktakes, sales, purchases, treasury,
+            shop, items, parties, stocktakes, sales, purchases, treasury, cheques,
             staff, auditLogs, closings, branches, branchStock,
             restaurant: buildRestaurantBackupSlice({
               recipes, batches, stockMovements, shifts, tables, orders, deliveryOrders,
@@ -1173,6 +1181,7 @@ function MainWorkspace({
         saleIds: sales.map((s) => s.id),
         purchaseIds: purchases.map((p) => p.id),
         txIds: treasury.map((t) => t.id),
+        chequeIds: cheques.map((c) => c.id),
         staffIds: staff.map((u) => u.id),
         auditLogIds: auditLogs.map((a) => a.id),
         closingIds: closings.map((c) => c.id),
@@ -2527,6 +2536,8 @@ function MainWorkspace({
                   uid={uid}
                   shop={shop}
                   treasury={visibleTreasury}
+                  cheques={visibleCheques}
+                  parties={parties}
                   sales={visibleSales}
                   purchases={visiblePurchases}
                   closings={closings}
@@ -2705,6 +2716,7 @@ function MainWorkspace({
           sales={sales}
           purchases={purchases}
           treasury={treasury}
+          cheques={cheques}
           staff={staff}
           auditLogs={auditLogs}
           closings={closings}

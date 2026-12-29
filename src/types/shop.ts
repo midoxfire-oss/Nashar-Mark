@@ -494,6 +494,45 @@ export interface TreasuryTransaction {
   createdAtMs?: number;
 }
 
+export type ChequeDirection = 'وارد' | 'صادر';
+
+export type ChequeStatus = 'قيد التحصيل' | 'تم التحصيل' | 'مرتد' | 'ملغي';
+
+export const CHEQUE_STATUSES: ChequeStatus[] = ['قيد التحصيل', 'تم التحصيل', 'مرتد', 'ملغي'];
+
+/**
+ * Cheque register record (شيك وارد من عميل / صادر لمورد).
+ * A pending cheque moves NO money: it is only a promise with a due date.
+ * Clearing creates exactly one bank treasury movement (deterministic id
+ * chqtx-<id>); bouncing after clearing creates its reversal. The voucher
+ * number is the سند قبض (RV-####) for incoming and سند دفع (PV-####) for
+ * outgoing cheques.
+ */
+export interface ChequeRecord {
+  id: string;
+  ownerId: string;
+  branchId?: string;
+  direction: ChequeDirection;
+  voucherNumber: string;
+  amount: number;
+  currency: string;
+  bankName: string;
+  chequeNumber: string;
+  partyId?: string;
+  partyName: string;
+  issueDate: string;
+  dueDate: string;
+  status: ChequeStatus;
+  notes: string;
+  /** Optional cheque photo, compressed client-side data URL (size-capped). */
+  photoUrl?: string;
+  clearedDate?: string;
+  treasuryTxId?: string;
+  reversalTxId?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface ClosingRecord {
   id: string;
   ownerId: string;
