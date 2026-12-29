@@ -53,6 +53,7 @@ import type {
   Branch,
   BranchStockEntry,
   CashierShift,
+  ChequeRecord,
   ClosingRecord,
   DeliveryPlatformOrder,
   DishRecipe,
@@ -80,6 +81,7 @@ interface BackupAndShareModalProps {
   sales: SaleInvoice[];
   purchases: PurchaseInvoice[];
   treasury: TreasuryTransaction[];
+  cheques?: ChequeRecord[];
   staff?: StaffUser[];
   auditLogs?: AuditLogEntry[];
   closings?: ClosingRecord[];
@@ -112,6 +114,7 @@ export function BackupAndShareModal({
   sales,
   purchases,
   treasury,
+  cheques = [],
   staff = [],
   auditLogs = [],
   closings = [],
@@ -202,6 +205,7 @@ export function BackupAndShareModal({
       sales,
       purchases,
       treasury,
+      cheques,
       staff,
       auditLogs,
       closings,
@@ -516,6 +520,7 @@ export function BackupAndShareModal({
     { label: 'المبيعات', value: sales.length },
     { label: 'المشتريات', value: purchases.length },
     { label: 'الخزينة', value: treasury.length },
+    { label: 'الشيكات', value: cheques.length },
     { label: 'المستخدمون', value: staff.length },
     { label: 'التدقيق', value: auditLogs.length },
     { label: 'الإقفالات', value: closings.length },
@@ -563,6 +568,7 @@ export function BackupAndShareModal({
         { label: 'المبيعات', value: pendingBackup.sales.length },
         { label: 'المشتريات', value: pendingBackup.purchases.length },
         { label: 'الخزينة', value: pendingBackup.treasury.length },
+        { label: 'الشيكات', value: pendingBackup.cheques?.length ?? 0 },
         { label: 'المستخدمون', value: pendingBackup.staff?.length ?? 0 },
         { label: 'التدقيق', value: pendingBackup.auditLogs?.length ?? 0 },
         { label: 'الإقفالات', value: pendingBackup.closings?.length ?? 0 },
@@ -580,6 +586,7 @@ export function BackupAndShareModal({
         { label: 'المبيعات', value: lastRestoreResult.salesRestored },
         { label: 'المشتريات', value: lastRestoreResult.purchasesRestored },
         { label: 'الخزينة', value: lastRestoreResult.treasuryRestored },
+        { label: 'الشيكات', value: lastRestoreResult.chequesRestored },
         { label: 'المستخدمون', value: lastRestoreResult.staffRestored },
         { label: 'التدقيق', value: lastRestoreResult.auditLogsRestored },
         { label: 'الإقفالات', value: lastRestoreResult.closingsRestored },

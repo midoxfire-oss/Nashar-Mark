@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Download, Info, Lock, Plus, Wallet } from 'lucide-react';
 import { MultiMoney } from '../MultiMoney';
+import { ChequesSection } from '../ChequesSection';
 import {
   BranchTargetBanner,
   evaluateLockedBranch,
@@ -36,6 +37,8 @@ import {
   MANUAL_OUTFLOW_CATEGORIES,
   SCHEMA_LIMITS,
   type CashierShift,
+  type ChequeRecord,
+  type PartyAccount,
   type ClosingRecord,
   type PurchaseInvoice,
   type SaleInvoice,
@@ -55,6 +58,8 @@ interface TreasuryViewProps {
   uid: string;
   shop: ShopProfile;
   treasury: TreasuryTransaction[];
+  cheques?: ChequeRecord[];
+  parties?: PartyAccount[];
   sales?: SaleInvoice[];
   purchases?: PurchaseInvoice[];
   closings?: ClosingRecord[];
@@ -67,6 +72,8 @@ export function TreasuryView({
   uid,
   shop,
   treasury,
+  cheques = [],
+  parties = [],
   sales = [],
   purchases = [],
   closings = [],
@@ -450,6 +457,15 @@ export function TreasuryView({
           </div>
         </div>
       </div>
+
+      <ChequesSection
+        uid={uid}
+        shop={shop}
+        cheques={cheques}
+        parties={parties}
+        canEdit={canEditTreasury}
+        branchContext={branchContext}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {canEditTreasury && (

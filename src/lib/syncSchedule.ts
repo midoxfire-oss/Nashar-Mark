@@ -58,6 +58,7 @@ export const CLOUD_COLLECTION_CAPS: Record<string, { label: string; cap: number 
   sales: { label: 'المبيعات', cap: 1000 },
   purchases: { label: 'المشتريات', cap: 1000 },
   treasury: { label: 'الخزينة', cap: 1500 },
+  cheques: { label: 'الشيكات', cap: 1000 },
   staff: { label: 'المستخدمون', cap: 100 },
   auditLogs: { label: 'سجل التدقيق', cap: 500 },
   closings: { label: 'الإقفالات', cap: 100 },

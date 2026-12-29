@@ -123,6 +123,7 @@ import {
   type BranchStockEntry,
   type BusinessType,
   type CashierShift,
+  type ChequeRecord,
   type ClosingRecord,
   type DeliveryPlatformOrder,
   type DishRecipe,
@@ -187,6 +188,9 @@ import {
   logLocalAuditEvent,
   payLocalPurchaseBalance,
   createLocalPurchaseReturn,
+  createLocalCheque,
+  setLocalChequeStatus,
+  subscribeLocalCheques,
   createLocalSaleReturn,
   readLocalDbSnapshot,
   recordLocalPartySettlement,
@@ -240,6 +244,13 @@ import {
   duplicateBarcodeErrorMessage,
   findDuplicateBarcodeItem,
 } from '../lib/barcodeUtils';
+import {
+  normalizeChequeInput,
+  nextVoucherNumber,
+  planChequeTransition,
+  sanitizeRestoredCheque,
+  type ChequeInput,
+} from '../lib/cheques';
 import {
   assertCancelDoesNotCreateFractionalStock,
   assertUnitQty,
@@ -1507,6 +1518,27 @@ export function subscribeTreasury(
     onRows: (rows) => {
       const list = rows
         .map((r) => ({ ...(r.data as Omit<TreasuryTransaction, 'id'>), id: r.id }))
+        .sort((a, b) => sortMillis(b.createdAt) - sortMillis(a.createdAt));
+      onData(list);
+    },
+  });
+}
+
+export function subscribeCheques(
+  uid: string,
+  onData: (cheques: ChequeRecord[]) => void,
+  branchIdFilter?: string,
+): Unsubscribe {
+  if (isLocalOfflineUid(uid)) {
+    return subscribeLocalCheques(onData);
+  }
+  return subscribeCappedCollection({
+    uid, col: 'cheques', cap: 1000, labelAr: 'الشيكات',
+    orderField: 'createdAt', orderDir: 'desc', pendingKey: 'shop:cheques',
+    branchIdFilter,
+    onRows: (rows) => {
+      const list = rows
+        .map((r) => ({ ...(r.data as Omit<ChequeRecord, 'id'>), id: r.id }))
         .sort((a, b) => sortMillis(b.createdAt) - sortMillis(a.createdAt));
       onData(list);
     },
@@ -5337,6 +5369,182 @@ export async function addManualTreasuryTx(
   }
 }
 
+export async function createCheque(uid: string, input: ChequeInput): Promise<ChequeRecord> {
+  assertNotReadOnly();
+  const branchId = resolveWriteBranchId(input.branchId);
+  if (isLocalOfflineUid(uid)) {
+    return createLocalCheque({ ...input, branchId });
+  }
+  const path = `shops/${uid}/cheques`;
+  try {
+    const shopCurrency = await resolveShopCurrency(uid);
+    const clean = normalizeChequeInput({ ...input, branchId }, shopCurrency);
+    if (clean.partyId) {
+      const partySnap = await getDocSmart(doc(db, 'shops', uid, 'parties', clean.partyId));
+      if (!partySnap.exists()) throw new Error('الحساب المرتبط بالشيك غير موجود.');
+    }
+    // Voucher number (سند قبض/دفع) after the highest existing one. A branch
+    // device lists only its own branch (rules), so numbers are per-branch
+    // there; the owner sees all branches and numbers shop-wide.
+    let existing: { voucherNumber?: string }[] = [];
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'shops', uid, 'cheques'), where('ownerId', '==', uid), limit(1000)),
+      );
+      existing = snap.docs.map((d) => d.data() as { voucherNumber?: string });
+    } catch {
+      const snap = await getDocs(
+        query(collection(db, 'shops', uid, 'cheques'), where('branchId', '==', branchId), limit(1000)),
+      );
+      existing = snap.docs.map((d) => d.data() as { voucherNumber?: string });
+    }
+    const chequeId = generateId('chq');
+    const voucherNumber = nextVoucherNumber(clean.direction, existing);
+    await commitFirestoreWrite(
+      setDoc(doc(db, 'shops', uid, 'cheques', chequeId), {
+        ownerId: uid,
+        branchId,
+        direction: clean.direction,
+        voucherNumber,
+        amount: clean.amount,
+        currency: clean.currency,
+        bankName: clean.bankName,
+        chequeNumber: clean.chequeNumber,
+        ...(clean.partyId ? { partyId: clean.partyId } : {}),
+        partyName: clean.partyName,
+        issueDate: clean.issueDate,
+        dueDate: clean.dueDate,
+        status: 'قيد التحصيل',
+        notes: clean.notes,
+        ...(clean.photoUrl ? { photoUrl: clean.photoUrl } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    return {
+      id: chequeId,
+      ownerId: uid,
+      branchId,
+      direction: clean.direction,
+      voucherNumber,
+      amount: clean.amount,
+      currency: clean.currency,
+      bankName: clean.bankName,
+      chequeNumber: clean.chequeNumber,
+      ...(clean.partyId ? { partyId: clean.partyId } : {}),
+      partyName: clean.partyName,
+      issueDate: clean.issueDate,
+      dueDate: clean.dueDate,
+      status: 'قيد التحصيل',
+      notes: clean.notes,
+      ...(clean.photoUrl ? { photoUrl: clean.photoUrl } : {}),
+    };
+  } catch (error) {
+    if (isValidationError(error)) throw error;
+    if (error instanceof Error && /الشيك|الحساب المرتبط/.test(error.message)) throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function setChequeStatus(
+  uid: string,
+  chequeId: string,
+  action: 'clear' | 'bounce' | 'cancel',
+): Promise<ChequeRecord> {
+  assertNotReadOnly();
+  if (isLocalOfflineUid(uid)) {
+    return setLocalChequeStatus(chequeId, action);
+  }
+  const path = `shops/${uid}/cheques/${chequeId}`;
+  try {
+    const chequeSnap = await getDocSmart(doc(db, 'shops', uid, 'cheques', chequeId));
+    if (!chequeSnap.exists()) throw new Error('الشيك غير موجود.');
+    const cheque = { ...(chequeSnap.data() as Omit<ChequeRecord, 'id'>), id: chequeSnap.id };
+    const needsLedger = action === 'clear' || (action === 'bounce' && cheque.status === 'تم التحصيل');
+    let party: PartyAccount | null = null;
+    let parties: PartyAccount[] = [];
+    let sales: SaleInvoice[] = [];
+    let purchases: PurchaseInvoice[] = [];
+    let treasury: TreasuryTransaction[] = [];
+    if (needsLedger) {
+      const [salesSnap, purchasesSnap, treasurySnap, partiesSnap] = await Promise.all([
+        getDocs(query(collection(db, 'shops', uid, 'sales'), where('ownerId', '==', uid), limit(1500))),
+        getDocs(query(collection(db, 'shops', uid, 'purchases'), where('ownerId', '==', uid), limit(1500))),
+        getDocs(query(collection(db, 'shops', uid, 'treasury'), where('ownerId', '==', uid), limit(1500))),
+        getDocs(query(collection(db, 'shops', uid, 'parties'), where('ownerId', '==', uid), limit(1500))),
+      ]);
+      sales = salesSnap.docs.map((d) => ({ ...(d.data() as Omit<SaleInvoice, 'id'>), id: d.id }));
+      purchases = purchasesSnap.docs.map((d) => ({ ...(d.data() as Omit<PurchaseInvoice, 'id'>), id: d.id }));
+      treasury = treasurySnap.docs.map((d) => ({ ...(d.data() as Omit<TreasuryTransaction, 'id'>), id: d.id }));
+      parties = partiesSnap.docs.map((d) => ({ ...(d.data() as Omit<PartyAccount, 'id'>), id: d.id }));
+      party = cheque.partyId ? parties.find((p) => p.id === cheque.partyId) || null : null;
+    }
+    const plan = planChequeTransition({
+      cheque,
+      action,
+      today: todayDateStr(),
+      party,
+      parties,
+      sales,
+      purchases,
+      treasury,
+      shopCurrency: await resolveShopCurrency(uid),
+    });
+    if (plan.alreadyDone) return cheque;
+    const batch = writeBatch(db);
+    if (plan.treasury) {
+      // Deterministic movement id + existence check: clearing/bouncing is
+      // idempotent, the bank movement and invoice allocations land once.
+      const txRef = doc(db, 'shops', uid, 'treasury', plan.treasury.id);
+      const txSnap = await getDocSmart(txRef);
+      if (!txSnap.exists()) {
+        batch.set(txRef, {
+          ownerId: uid,
+          branchId: plan.treasury.branchId,
+          type: plan.treasury.type,
+          category: plan.treasury.category,
+          amount: plan.treasury.amount,
+          description: plan.treasury.description,
+          referenceType: plan.treasury.referenceType,
+          referenceId: plan.treasury.referenceId,
+          txDate: plan.treasury.txDate,
+          currency: plan.treasury.currency,
+          paymentMethod: plan.treasury.paymentMethod,
+          allocatedAmount: plan.treasury.allocatedAmount,
+          allocations: plan.treasury.allocations,
+          createdAt: serverTimestamp(),
+        });
+        for (const upd of plan.invoiceUpdates) {
+          batch.update(doc(db, 'shops', uid, upd.collection, upd.invoiceId), {
+            paidAmount: upd.newPaidAmount,
+            status: upd.newStatus,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+    batch.update(doc(db, 'shops', uid, 'cheques', chequeId), {
+      status: plan.status,
+      ...(plan.clearedDate ? { clearedDate: plan.clearedDate } : {}),
+      ...(plan.treasuryTxId ? { treasuryTxId: plan.treasuryTxId } : {}),
+      ...(plan.reversalTxId ? { reversalTxId: plan.reversalTxId } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await commitFirestoreWrite(batch.commit());
+    return {
+      ...cheque,
+      status: plan.status,
+      ...(plan.clearedDate ? { clearedDate: plan.clearedDate } : {}),
+      ...(plan.treasuryTxId ? { treasuryTxId: plan.treasuryTxId } : {}),
+      ...(plan.reversalTxId ? { reversalTxId: plan.reversalTxId } : {}),
+    };
+  } catch (error) {
+    if (isValidationError(error)) throw error;
+    if (error instanceof Error && /الشيك/.test(error.message)) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function seedSampleFishCatalog(
   uid: string,
   actor?: AuditActor,
@@ -5509,6 +5717,7 @@ export interface ShopBackupPayload {
   sales: Omit<SaleInvoice, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   purchases: Omit<PurchaseInvoice, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   treasury: Omit<TreasuryTransaction, 'ownerId' | 'createdAt'>[];
+  cheques?: Omit<ChequeRecord, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   // ownerId kept: the workspace each staff PIN hash is bound to.
   staff?: Omit<StaffUser, 'createdAt' | 'updatedAt'>[];
   auditLogs?: Omit<AuditLogEntry, 'ownerId' | 'createdAt'>[];
@@ -5525,6 +5734,7 @@ export interface RestoreBackupResult extends RestaurantRestoreCounts {
   salesRestored: number;
   purchasesRestored: number;
   treasuryRestored: number;
+  chequesRestored: number;
   staffRestored: number;
   auditLogsRestored: number;
   closingsRestored: number;
@@ -5543,6 +5753,7 @@ export function createBackupSnapshot(data: {
   sales: SaleInvoice[];
   purchases: PurchaseInvoice[];
   treasury: TreasuryTransaction[];
+  cheques?: ChequeRecord[];
   staff?: StaffUser[];
   auditLogs?: AuditLogEntry[];
   closings?: ClosingRecord[];
@@ -5622,6 +5833,7 @@ export function createBackupSnapshot(data: {
         ...(createdAtMs > 0 ? { createdAtMs } : {}),
       };
     }),
+    cheques: (data.cheques || []).map(({ ownerId: _o, createdAt: _c, updatedAt: _u, ...rest }) => rest),
     // Keep staff ownerId: it is the workspace each PIN hash is bound to.
     staff: (data.staff || []).map(({ createdAt: _c, updatedAt: _u, ...rest }) => rest),
     auditLogs: (data.auditLogs || []).map(({ ownerId: _o, createdAt: _c, ...rest }) => rest),
@@ -5702,7 +5914,7 @@ export async function fetchCloudBackupSnapshot(
   // Closings/branches are owner-only in the rules; a branch device
   // cannot read them, so they are named missing, never silently empty.
   if (branch) missingCollections.push('closings', 'branches');
-  const [items, parties, stocktakes, sales, purchases, treasury, staff, auditLogs,
+  const [items, parties, stocktakes, sales, purchases, treasury, cheques, staff, auditLogs,
     closings, branches, branchStock, recipes, batches, stockMovements, shifts,
     tables, orders, deliveryOrders] = await Promise.all([
     fetchCol<FishItem>('items', false),
@@ -5711,6 +5923,7 @@ export async function fetchCloudBackupSnapshot(
     fetchCol<SaleInvoice>('sales', true),
     fetchCol<PurchaseInvoice>('purchases', true),
     fetchCol<TreasuryTransaction>('treasury', true),
+    fetchCol<ChequeRecord>('cheques', true),
     fetchCol<StaffUser>('staff', false),
     fetchCol<AuditLogEntry>('auditLogs', true),
     branch ? Promise.resolve([] as ClosingRecord[]) : fetchCol<ClosingRecord>('closings', false),
@@ -5726,7 +5939,7 @@ export async function fetchCloudBackupSnapshot(
   ]);
   const complete = !branch && cappedCollections.length === 0 && !fromOfflineCache;
   return createBackupSnapshot({
-    shop, items, parties, stocktakes, sales, purchases, treasury, staff,
+    shop, items, parties, stocktakes, sales, purchases, treasury, cheques, staff,
     auditLogs, closings, branches, branchStock,
     restaurant: buildRestaurantBackupSlice({
       recipes, batches, stockMovements, shifts, tables, orders, deliveryOrders,
@@ -5770,7 +5983,7 @@ export function parseShopBackup(rawJson: string): ShopBackupPayload {
   ) {
     throw new Error('الملف لا يحتوي على أقسام النسخة الاحتياطية الكاملة للمحل.');
   }
-  const optionalArrayKeys = ['parties', 'stocktakes', 'staff', 'auditLogs', 'closings'] as const;
+  const optionalArrayKeys = ['parties', 'stocktakes', 'staff', 'auditLogs', 'closings', 'cheques'] as const;
   for (const key of optionalArrayKeys) {
     const val = obj[key];
     if (val !== undefined && !Array.isArray(val)) {
@@ -5817,6 +6030,7 @@ export function parseShopBackup(rawJson: string): ShopBackupPayload {
     staff: obj.staff,
     auditLogs: obj.auditLogs ?? [],
     closings: obj.closings ?? [],
+    cheques: obj.cheques ?? [],
     restaurant: restObj,
   } as ShopBackupPayload;
 }
@@ -6024,6 +6238,7 @@ export async function restoreShopBackup(
     // 1. Delete ALL existing docs across core subcollections (true full replace)
     const shouldReplaceStaff = Array.isArray(backup.staff);
     const colsToWipe = [
+      'cheques',
       'treasury',
       'sales',
       'purchases',
@@ -6070,6 +6285,8 @@ export async function restoreShopBackup(
     const treasuryOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
     const treasuryStrippedOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
     const cancelFollowUpOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+    const chequeOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+    let chequesRestored = 0;
 
     const bShop = backup.shop || ({} as ShopBackupPayload['shop']);
     const nextCurrency =
@@ -6729,6 +6946,25 @@ export async function restoreShopBackup(
       treasuryRestored += 1;
     }
 
+    const seenChequeIds = new Set<string>();
+    for (const rawCheque of backup.cheques || []) {
+      const clean = sanitizeRestoredCheque(rawCheque, uid, nextCurrency, restoredPartyIdMap);
+      if (!clean) continue;
+      let id = sanitizeDocId(clean.id, 'chq');
+      if (seenChequeIds.has(id)) id = generateId('chq');
+      seenChequeIds.add(id);
+      const { id: _cid, ownerId: _co, ...chequeData } = clean;
+      chequeOps.push((batch) => {
+        batch.set(doc(db, 'shops', uid, 'cheques', id), {
+          ...chequeData,
+          ownerId: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      chequesRestored += 1;
+    }
+
     const seenStaffIds = new Set<string>();
     let staffRestored = 0;
     if (shouldReplaceStaff) {
@@ -6963,6 +7199,13 @@ export async function restoreShopBackup(
         purchasesRestored, staffRestored, auditLogsRestored, closingsRestored] = landed;
       treasuryRestored -= failedTreasury.length;
     }
+    const failedCheques = await commitChunked(chequeOps);
+    if (failedCheques.length > 0) {
+      chequesRestored -= failedCheques.length;
+      restoreWarnings.push(
+        `تنبيه: تعذرت استعادة ${failedCheques.length} شيك؛ تحقق من قواعد Firestore المنشورة (مجموعة cheques) ثم أعد الاستعادة.`,
+      );
+    }
     const failedCancelFollowUps = await commitChunked(cancelFollowUpOps);
     if (failedCancelFollowUps.length > 0) {
       restoreWarnings.push(
@@ -7001,12 +7244,12 @@ export async function restoreShopBackup(
       );
     }
     const failedRestoreOps =
-      failedDeleteCount + failedOps.length + failedTreasury.length +
+      failedDeleteCount + failedOps.length + failedTreasury.length + failedCheques.length +
       failedCancelFollowUps.length + (restCounts.failedRestoreOps ?? 0);
     if (failedRestoreOps > 0) {
       const completedOps =
         itemsRestored + partiesRestored + stocktakesRestored + salesRestored +
-        purchasesRestored + treasuryRestored + staffRestored + auditLogsRestored +
+        purchasesRestored + treasuryRestored + chequesRestored + staffRestored + auditLogsRestored +
         closingsRestored + restCounts.recipesRestored + restCounts.batchesRestored +
         restCounts.stockMovementsRestored + restCounts.shiftsRestored +
         restCounts.tablesRestored + restCounts.ordersRestored + restCounts.deliveryOrdersRestored;
@@ -7087,6 +7330,7 @@ export async function restoreShopBackup(
       salesRestored,
       purchasesRestored,
       treasuryRestored,
+      chequesRestored,
       staffRestored,
       auditLogsRestored,
       closingsRestored,
@@ -7250,6 +7494,7 @@ export async function factoryResetShop(
     saleIds: string[];
     purchaseIds: string[];
     txIds: string[];
+    chequeIds?: string[];
     staffIds: string[];
     auditLogIds: string[];
     closingIds?: string[];
@@ -7282,6 +7527,9 @@ export async function factoryResetShop(
   }
   for (const id of existingIds.txIds) {
     ops.push((b) => b.delete(doc(db, 'shops', uid, 'treasury', id)));
+  }
+  for (const id of existingIds.chequeIds || []) {
+    ops.push((b) => b.delete(doc(db, 'shops', uid, 'cheques', id)));
   }
   for (const id of existingIds.auditLogIds) {
     ops.push((b) => b.delete(doc(db, 'shops', uid, 'auditLogs', id)));

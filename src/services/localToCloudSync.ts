@@ -122,6 +122,7 @@ export const UPLOAD_COLLECTIONS = [
   'sales',
   'purchases',
   'treasury',
+  'cheques',
   'stocktakes',
   'batches',
   'stockMovements',
@@ -445,7 +446,7 @@ export function prepareUploadDoc(
   // New cloud records always carry an explicit branch. Legacy local records
   // without one were already treated as main everywhere; make it explicit
   // instead of uploading another branchless record.
-  const BRANCH_SCOPED = ['sales', 'purchases', 'treasury', 'stocktakes', 'batches',
+  const BRANCH_SCOPED = ['sales', 'purchases', 'treasury', 'cheques', 'stocktakes', 'batches',
     'stockMovements', 'tables', 'orders', 'deliveryOrders', 'shifts', 'closings'];
   if (BRANCH_SCOPED.includes(col) && !isConcreteBranchId(data.branchId as string)) {
     data.branchId = MAIN_BRANCH_ID;
@@ -513,6 +514,13 @@ export function prepareUploadDoc(
   if (col === 'branchStock') {
     data.itemName = String(data.itemName || 'صنف').slice(0, 100) || 'صنف';
     const allowed = new Set(['ownerId','branchId','itemId','itemName','unit','stockQty','minStock']);
+    for (const k of Object.keys(data)) if (!allowed.has(k)) delete data[k];
+  }
+  if (col === 'cheques') {
+    // Drop an oversized/foreign photo rather than failing the whole upload;
+    // the cheque record itself still lands (photo can be re-attached).
+    if (typeof data.photoUrl === 'string' && data.photoUrl.length > 350_000) delete data.photoUrl;
+    const allowed = new Set(['ownerId','branchId','direction','voucherNumber','amount','currency','bankName','chequeNumber','partyId','partyName','issueDate','dueDate','status','notes','photoUrl','clearedDate','treasuryTxId','reversalTxId']);
     for (const k of Object.keys(data)) if (!allowed.has(k)) delete data[k];
   }
   if (col === 'closings' && data.unlockedAt !== undefined) {
@@ -629,6 +637,7 @@ export async function uploadMissingLocalRecords(
             sales: local.sales as unknown as Rec[],
             purchases: local.purchases as unknown as Rec[],
             treasury: local.treasury as unknown as Rec[],
+            cheques: local.cheques as unknown as Rec[],
             stocktakes: local.stocktakes as unknown as Rec[],
             closings: local.closings as unknown as Rec[],
             branchStock: local.branchStock as unknown as Rec[],

@@ -73,6 +73,7 @@ import {
   type AuditLogEntry,
   type Branch,
   type BranchStockEntry,
+  type ChequeRecord,
   type BusinessType,
   type ClosingRecord,
   type FishCategory,
@@ -103,6 +104,13 @@ import {
 } from '../types/shop';
 import type { ShopBackupPayload } from './shopService';
 import { computePartyLedger } from '../lib/partyBalance';
+import {
+  normalizeChequeInput,
+  nextVoucherNumber,
+  planChequeTransition,
+  sanitizeRestoredCheque,
+  type ChequeInput,
+} from '../lib/cheques';
 import { normalizeInvoiceNumberKey } from '../lib/invoiceNumbers';
 import { assertNotReadOnly } from '../lib/readOnlyGuard';
 import {
@@ -424,6 +432,7 @@ interface LocalDbState {
   sales: SaleInvoice[];
   purchases: PurchaseInvoice[];
   treasury: TreasuryTransaction[];
+  cheques: ChequeRecord[];
   staff: StaffUser[];
   auditLogs: AuditLogEntry[];
   closings: ClosingRecord[];
@@ -481,6 +490,7 @@ function defaultState(): LocalDbState {
     sales: [],
     purchases: [],
     treasury: [],
+    cheques: [],
     staff: [buildDefaultOwnerAdmin(ts)],
     auditLogs: [],
     closings: [],
@@ -613,6 +623,7 @@ function loadState(): LocalDbState {
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
       treasury: Array.isArray(parsed.treasury) ? parsed.treasury : [],
+      cheques: Array.isArray(parsed.cheques) ? parsed.cheques : [],
       staff: Array.isArray(parsed.staff) ? parsed.staff : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       closings: Array.isArray(parsed.closings) ? parsed.closings : [],
@@ -765,6 +776,7 @@ export function notifyLocalDbFromStorage(): void {
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
       treasury: Array.isArray(parsed.treasury) ? parsed.treasury : [],
+      cheques: Array.isArray(parsed.cheques) ? parsed.cheques : [],
       staff: Array.isArray(parsed.staff) ? parsed.staff : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       closings: Array.isArray(parsed.closings) ? parsed.closings : [],
@@ -795,6 +807,7 @@ function peekLocalState(): LocalDbState {
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
       treasury: Array.isArray(parsed.treasury) ? parsed.treasury : [],
+      cheques: Array.isArray(parsed.cheques) ? parsed.cheques : [],
       staff: Array.isArray(parsed.staff) ? parsed.staff : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       closings: Array.isArray(parsed.closings) ? parsed.closings : [],
@@ -1271,6 +1284,16 @@ export function subscribeLocalTreasury(onData: (txs: TreasuryTransaction[]) => v
   return subscribeLocal(
     (s) =>
       [...s.treasury].sort(
+        (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0),
+      ),
+    onData,
+  );
+}
+
+export function subscribeLocalCheques(onData: (cheques: ChequeRecord[]) => void): () => void {
+  return subscribeLocal(
+    (s) =>
+      [...s.cheques].sort(
         (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0),
       ),
     onData,
@@ -3715,6 +3738,94 @@ export function addLocalManualTreasuryTx(payload: {
   return txId;
 }
 
+export function createLocalCheque(input: ChequeInput): ChequeRecord {
+  assertNotReadOnly();
+  const branchId = resolveWriteBranchId(input.branchId);
+  const state = loadState();
+  const clean = normalizeChequeInput({ ...input, branchId }, state.shop.currency);
+  if (clean.partyId && !state.parties.some((p) => p.id === clean.partyId)) {
+    throw new Error('الحساب المرتبط بالشيك غير موجود.');
+  }
+  const ts = nowTs();
+  const cheque: ChequeRecord = {
+    id: generateId('chq'),
+    ownerId: LOCAL_OFFLINE_UID,
+    branchId,
+    direction: clean.direction,
+    voucherNumber: nextVoucherNumber(clean.direction, state.cheques),
+    amount: clean.amount,
+    currency: clean.currency,
+    bankName: clean.bankName,
+    chequeNumber: clean.chequeNumber,
+    ...(clean.partyId ? { partyId: clean.partyId } : {}),
+    partyName: clean.partyName,
+    issueDate: clean.issueDate,
+    dueDate: clean.dueDate,
+    status: 'قيد التحصيل',
+    notes: clean.notes,
+    ...(clean.photoUrl ? { photoUrl: clean.photoUrl } : {}),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  state.cheques.push(cheque);
+  saveState(state);
+  return cheque;
+}
+
+export function setLocalChequeStatus(
+  chequeId: string,
+  action: 'clear' | 'bounce' | 'cancel',
+): ChequeRecord {
+  assertNotReadOnly();
+  const state = loadState();
+  const cheque = state.cheques.find((c) => c.id === chequeId);
+  if (!cheque) throw new Error('الشيك غير موجود.');
+  const plan = planChequeTransition({
+    cheque,
+    action,
+    today: todayDateStr(),
+    party: cheque.partyId ? state.parties.find((p) => p.id === cheque.partyId) || null : null,
+    parties: state.parties,
+    sales: state.sales,
+    purchases: state.purchases,
+    treasury: state.treasury,
+    shopCurrency: state.shop.currency,
+  });
+  if (plan.alreadyDone) return cheque;
+  if (plan.treasury) {
+    const locked = findLockedClosingForDate(plan.treasury.txDate, state.closings);
+    if (locked) throw new Error(formatLockedPeriodError(locked.toDate));
+    // Deterministic id: a repeated clear/bounce can never duplicate the
+    // bank movement even if the status write is retried.
+    if (!state.treasury.some((t) => t.id === plan.treasury!.id)) {
+      state.treasury.push({
+        ...plan.treasury,
+        ownerId: LOCAL_OFFLINE_UID,
+        createdAt: nowTs(),
+      } as TreasuryTransaction);
+      const ts = nowTs();
+      for (const upd of plan.invoiceUpdates) {
+        const list = upd.collection === 'sales' ? state.sales : state.purchases;
+        const idx = list.findIndex((inv) => inv.id === upd.invoiceId);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], paidAmount: upd.newPaidAmount, status: upd.newStatus, updatedAt: ts };
+        }
+      }
+    }
+  }
+  const updated: ChequeRecord = {
+    ...cheque,
+    status: plan.status,
+    ...(plan.clearedDate ? { clearedDate: plan.clearedDate } : {}),
+    ...(plan.treasuryTxId ? { treasuryTxId: plan.treasuryTxId } : {}),
+    ...(plan.reversalTxId ? { reversalTxId: plan.reversalTxId } : {}),
+    updatedAt: nowTs(),
+  };
+  state.cheques = state.cheques.map((c) => (c.id === chequeId ? updated : c));
+  saveState(state);
+  return updated;
+}
+
 export function seedLocalSampleFishCatalog(
   actor?: AuditActor,
   overrideBusinessType?: BusinessType,
@@ -3797,6 +3908,7 @@ export interface LocalShopRestoreCounts {
   salesRestored: number;
   purchasesRestored: number;
   treasuryRestored: number;
+  chequesRestored: number;
   staffRestored: number;
   auditLogsRestored: number;
   closingsRestored: number;
@@ -4351,6 +4463,18 @@ export function buildLocalShopRestoreBundle(
     });
   }
 
+  const nextCheques: ChequeRecord[] = [];
+  const seenChequeIds = new Set<string>();
+  const restoredPartyIdMap = new Map([...seenPartyIds].map((id) => [id, id]));
+  for (const rawCheque of backup.cheques || []) {
+    const clean = sanitizeRestoredCheque(rawCheque, LOCAL_OFFLINE_UID, backupFallbackCur, restoredPartyIdMap);
+    if (!clean) continue;
+    let id = cleanId(clean.id, 'chq');
+    if (seenChequeIds.has(id)) id = generateId('chq');
+    seenChequeIds.add(id);
+    nextCheques.push({ ...clean, id, createdAt: ts, updatedAt: ts });
+  }
+
   const nextStaff: StaffUser[] = [];
   const seenStaffIds = new Set<string>();
   const rawStaffList = Array.isArray(backup.staff) ? backup.staff : [];
@@ -4478,6 +4602,7 @@ export function buildLocalShopRestoreBundle(
     sales: nextSales,
     purchases: nextPurchases,
     treasury: nextTreasury,
+    cheques: nextCheques,
     staff: nextStaff,
     auditLogs: nextAuditLogs,
     closings: nextClosings,
@@ -4578,6 +4703,7 @@ export function buildLocalShopRestoreBundle(
       salesRestored: nextSales.length,
       purchasesRestored: nextPurchases.length,
       treasuryRestored: nextTreasury.length,
+      chequesRestored: nextCheques.length,
       staffRestored,
       auditLogsRestored,
       closingsRestored: nextClosings.length,
@@ -4613,6 +4739,7 @@ export function verifyLocalShopRestoreStored(
   assertLen('المبيعات', parsedDb.sales, expectedState.sales.length);
   assertLen('المشتريات', parsedDb.purchases, expectedState.purchases.length);
   assertLen('الخزينة', parsedDb.treasury, expectedState.treasury.length);
+  assertLen('الشيكات', parsedDb.cheques ?? [], expectedState.cheques.length);
   assertLen('المستخدمين', parsedDb.staff, expectedState.staff.length);
   assertLen('سجل التدقيق', parsedDb.auditLogs, expectedState.auditLogs.length);
   assertLen('الإقفالات', parsedDb.closings, expectedState.closings.length);
@@ -4661,6 +4788,7 @@ export function verifyLocalShopRestoreStored(
   assertBranchLinks('المبيعات', expectedState.sales, parsedDb.sales);
   assertBranchLinks('المشتريات', expectedState.purchases, parsedDb.purchases);
   assertBranchLinks('الخزينة', expectedState.treasury, parsedDb.treasury);
+  assertBranchLinks('الشيكات', expectedState.cheques, parsedDb.cheques ?? []);
   assertBranchLinks('الجرد', expectedState.stocktakes, parsedDb.stocktakes);
 
   if (expectedBranches !== null && rawExpectedBranches !== null) {
@@ -4964,6 +5092,7 @@ export function factoryResetLocalShop(options?: { wipeStaff?: boolean }): void {
     sales: [],
     purchases: [],
     treasury: [],
+    cheques: [],
     staff: options?.wipeStaff ? [buildDefaultOwnerAdmin(ts)] : state.staff,
     auditLogs: [],
     closings: [],
