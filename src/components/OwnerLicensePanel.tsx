@@ -19,6 +19,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Headset,
   History,
   KeyRound,
   Layers,
@@ -57,6 +58,12 @@ import {
   type LicenseStatusResponse,
 } from '../services/licenseService';
 import { logAuditEvent } from '../services/shopService';
+import {
+  fetchCentralSupportContact,
+  normalizeSupportPhone,
+  saveCentralSupportContact,
+  SUPPORT_INVALID_MESSAGE,
+} from '../lib/supportContact';
 import { BUSINESS_TYPES, type AuditActor, type BusinessType } from '../types/shop';
 
 interface OwnerLicensePanelProps {
@@ -85,6 +92,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   device_deactivated: 'إلغاء تفعيل جهاز',
   license_expired: 'انتهاء صلاحية ترخيص',
   password_updated: 'تغيير كلمة مرور المالك',
+  support_contact_updated: 'تحديث رقم الدعم المركزي',
   reset_demos: 'تصفير التجريبية',
 };
 
@@ -134,6 +142,7 @@ export function OwnerLicensePanel({
   const currPwRef = useRef<HTMLInputElement | null>(null);
   const newPwRef = useRef<HTMLInputElement | null>(null);
   const confirmPwRef = useRef<HTMLInputElement | null>(null);
+  const supportPwdRef = useRef<HTMLInputElement | null>(null);
   const [pwdNonce, setPwdNonce] = useState(0);
 
   const [showGatePwd, setShowGatePwd] = useState(false);
@@ -187,6 +196,9 @@ export function OwnerLicensePanel({
 
   // Password change state
   const [pwPanelOpen, setPwPanelOpen] = useState(false);
+  // Central support contact (owner-only; customers cannot change it)
+  const [centralSupportPhone, setCentralSupportPhone] = useState('');
+  const [centralSupportLoaded, setCentralSupportLoaded] = useState(false);
   const [revokeAllOnPwChange, setRevokeAllOnPwChange] = useState(false);
 
   const clearAllPwdRefs = useCallback((bumpNonce = false) => {
@@ -199,6 +211,7 @@ export function OwnerLicensePanel({
       currPwRef,
       newPwRef,
       confirmPwRef,
+      supportPwdRef,
     ];
     for (const r of refs) {
       if (r.current) r.current.value = '';
@@ -220,6 +233,9 @@ export function OwnerLicensePanel({
       ]);
       setCodes(codesRes.codes || []);
       setAuditEntries(auditRes.entries || []);
+      const support = await fetchCentralSupportContact().catch(() => null);
+      setCentralSupportPhone(support?.phone || '');
+      setCentralSupportLoaded(true);
     } catch (err) {
       setBanner({
         type: 'err',
@@ -528,6 +544,46 @@ export function OwnerLicensePanel({
       setBanner({
         type: 'err',
         text: err instanceof Error ? err.message : 'تعذر إلغاء تفعيل الجهاز.',
+      });
+    } finally {
+      clearAllPwdRefs(true);
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveCentralSupport(e: FormEvent) {
+    e.preventDefault();
+    setBanner(null);
+    const pwd = (supportPwdRef.current?.value || '').trim();
+    clearAllPwdRefs(true);
+    if (!pwd) {
+      setBanner({ type: 'err', text: 'يرجى إدخال كلمة مرور المالك (النسخة الكاملة) للتأكيد.' });
+      return;
+    }
+    const phone = centralSupportPhone.trim();
+    if (phone && !normalizeSupportPhone(phone)) {
+      setBanner({ type: 'err', text: SUPPORT_INVALID_MESSAGE });
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await saveCentralSupportContact({ adminPassword: pwd, phone });
+      setCentralSupportPhone(saved.phone || '');
+      writeAppAudit(
+        'central-support-contact',
+        'رقم التواصل / الدعم المركزي',
+        saved.phone ? 'تحديث رقم الدعم المركزي لكل العملاء' : 'مسح رقم الدعم المركزي',
+      );
+      setBanner({
+        type: 'ok',
+        text: saved.phone
+          ? 'تم حفظ رقم التواصل / الدعم المركزي، وهيظهر لكل العملاء في «تواصل / دعم».'
+          : 'تم مسح رقم التواصل / الدعم المركزي.',
+      });
+    } catch (err) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ رقم الدعم المركزي.',
       });
     } finally {
       clearAllPwdRefs(true);
@@ -1755,6 +1811,63 @@ export function OwnerLicensePanel({
               })}
             </div>
           )}
+        </section>
+
+        {/* Central support contact (owner only) */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Headset className="w-4 h-4 text-teal-700" />
+            <span>رقم التواصل / الدعم المركزي</span>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            الرقم ده بيظهر لكل العملاء في «تواصل / دعم» (واتساب واتصال)، وبتغيّره من هنا بس — العميل ما يقدرش يغيّره. اكتبه بكود الدولة، وسيبه فاضي وامسحه لو عايز تلغيه.
+          </p>
+          <form
+            noValidate
+            onSubmit={handleSaveCentralSupport}
+            autoComplete="off"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                رقم التواصل / الدعم المركزي
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                dir="ltr"
+                value={centralSupportPhone}
+                onChange={(e) => setCentralSupportPhone(e.target.value)}
+                placeholder={centralSupportLoaded ? '+20xxxxxxxxxx' : 'جارٍ التحميل…'}
+                aria-label="رقم التواصل / الدعم المركزي"
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-left"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                تأكيد بكلمة مرور المالك (النسخة الكاملة) *
+              </label>
+              <input
+                key={`support-pw-${pwdNonce}`}
+                ref={supportPwdRef}
+                type="password"
+                autoComplete="new-password"
+                defaultValue=""
+                dir="ltr"
+                placeholder="أدخل كلمة مرور المالك..."
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="sm:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {busy ? 'جارٍ الحفظ...' : 'حفظ رقم الدعم المركزي'}
+              </button>
+            </div>
+          </form>
         </section>
 
         {/* Owner Password Change */}
