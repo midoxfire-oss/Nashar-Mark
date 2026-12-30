@@ -53,6 +53,7 @@ import {
 } from '../lib/licenseActivity';
 import { isValidSaudiVatNumber, MARKET_PRESETS, sanitizeMarketTaxNumbers } from '../lib/taxUtils';
 import { fetchEtaServerStatus } from '../services/etaService';
+import { normalizeSupportPhone, sanitizeSupportPhone, SUPPORT_INVALID_MESSAGE } from '../lib/supportContact';
 import { compressShopLogoFile } from '../lib/itemImages';
 import type { LicenseStatusResponse } from '../services/licenseService';
 import {
@@ -88,6 +89,7 @@ export interface ShopSettingsUpdates {
   showKitchenPreview?: boolean;
   showMenuQrOnInvoice?: boolean;
   invoiceFooterMessage?: string;
+  supportPhone?: string;
   etaEnabled?: boolean;
   etaEnvironment?: 'preprod' | 'prod';
   etaActivityCode?: string;
@@ -184,6 +186,8 @@ export function SettingsModal({
   const [shopName, setShopName] = useState(shop.shopName);
   const [currency, setCurrency] = useState(shop.currency);
   const [phone, setPhone] = useState(shop.phone || '');
+  const [supportPhone, setSupportPhone] = useState(shop.supportPhone || '');
+  const [supportPhoneError, setSupportPhoneError] = useState<string | null>(null);
   const [address, setAddress] = useState(shop.address || '');
   const [idleLockMinutes, setIdleLockMinutes] = useState<number>(shop.idleLockMinutes ?? 5);
 
@@ -395,6 +399,12 @@ export function SettingsModal({
       setMessage({ type: 'err', text: 'يرجى إدخال اسم المحل أو المتجر.' });
       return;
     }
+    if (supportPhone.trim() && !normalizeSupportPhone(supportPhone, market)) {
+      setSupportPhoneError(SUPPORT_INVALID_MESSAGE);
+      setMessage({ type: 'err', text: SUPPORT_INVALID_MESSAGE });
+      return;
+    }
+    setSupportPhoneError(null);
     if (market === 'SA' && taxRegistrationNumber.trim() && !isValidSaudiVatNumber(taxRegistrationNumber)) {
       setMessage({
         type: 'err',
@@ -450,6 +460,7 @@ export function SettingsModal({
         showKitchenPreview,
         showMenuQrOnInvoice,
         invoiceFooterMessage: invoiceFooterMessage.trim().slice(0, SCHEMA_LIMITS.INVOICE_FOOTER_MESSAGE_MAX),
+        supportPhone: sanitizeSupportPhone(supportPhone, market),
         etaEnabled: nextEtaEnabled,
         etaEnvironment,
         etaActivityCode: etaActivityCode.trim().slice(0, 20),
@@ -1056,6 +1067,29 @@ export function SettingsModal({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
                   placeholder="01000000000"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  رقم التواصل / الدعم (واتساب واتصال)
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  maxLength={SCHEMA_LIMITS.PHONE_MAX}
+                  value={supportPhone}
+                  onChange={(e) => { setSupportPhone(e.target.value); setSupportPhoneError(null); }}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600 text-left"
+                  placeholder="+20xxxxxxxxxx"
+                  aria-label="رقم التواصل / الدعم"
+                />
+                <div className="text-[11px] text-slate-500 mt-1">
+                  الرقم الذي يصل إليه العميل عند الضغط على «تواصل / دعم» (واتساب أو اتصال). اكتبه بكود الدولة، ويمكنك تغييره في أي وقت. اتركه فارغًا إذا لم يُضبط بعد.
+                </div>
+                {supportPhoneError && (
+                  <div className="text-[11px] text-rose-700 font-semibold mt-1">{supportPhoneError}</div>
+                )}
               </div>
 
               <div>

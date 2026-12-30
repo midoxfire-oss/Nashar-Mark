@@ -113,6 +113,7 @@ import {
 } from '../lib/cheques';
 import { normalizeInvoiceNumberKey } from '../lib/invoiceNumbers';
 import { assertNotReadOnly } from '../lib/readOnlyGuard';
+import { sanitizeSupportPhone } from '../lib/supportContact';
 import {
   duplicateBarcodeErrorMessage,
   findDuplicateBarcodeItem,
@@ -1065,6 +1066,7 @@ export function updateLocalShopProfile(
     showKitchenPreview?: boolean;
     showMenuQrOnInvoice?: boolean;
     invoiceFooterMessage?: string;
+    supportPhone?: string;
     deliveryPlatforms?: DeliveryPlatform[];
     etaEnabled?: boolean;
     etaEnvironment?: 'preprod' | 'prod';
@@ -1185,6 +1187,7 @@ export function updateLocalShopProfile(
     ...(updates.showKitchenPreview !== undefined ? { showKitchenPreview: Boolean(updates.showKitchenPreview) } : {}),
     ...(updates.showMenuQrOnInvoice !== undefined ? { showMenuQrOnInvoice: Boolean(updates.showMenuQrOnInvoice) } : {}),
     ...(updates.invoiceFooterMessage !== undefined ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(updates.invoiceFooterMessage) } : {}),
+    ...(updates.supportPhone !== undefined ? { supportPhone: sanitizeSupportPhone(updates.supportPhone, updates.market ?? prevShop.market) } : {}),
     ...(updates.deliveryPlatforms !== undefined ? { deliveryPlatforms: sanitizeDeliveryPlatforms(updates.deliveryPlatforms) } : {}),
     ...(updates.etaEnabled !== undefined ? { etaEnabled: Boolean(updates.etaEnabled) } : {}),
     ...(updates.etaEnvironment === 'preprod' || updates.etaEnvironment === 'prod'
@@ -3988,6 +3991,7 @@ export function buildLocalShopRestoreBundle(
     ...(bShop.showKitchenPreview !== undefined ? { showKitchenPreview: Boolean(bShop.showKitchenPreview) } : {}),
     ...(bShop.showMenuQrOnInvoice !== undefined ? { showMenuQrOnInvoice: Boolean(bShop.showMenuQrOnInvoice) } : {}),
     ...(bShop.invoiceFooterMessage !== undefined ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(bShop.invoiceFooterMessage) } : {}),
+    ...(bShop.supportPhone !== undefined ? { supportPhone: sanitizeSupportPhone(String(bShop.supportPhone), bShop.market) } : {}),
     ...(bShop.deliveryPlatforms !== undefined ? { deliveryPlatforms: sanitizeDeliveryPlatforms(bShop.deliveryPlatforms) } : {}),
     ...(bShop.etaEnabled !== undefined ? { etaEnabled: Boolean(bShop.etaEnabled) } : {}),
     ...(bShop.etaEnvironment === 'preprod' || bShop.etaEnvironment === 'prod'
