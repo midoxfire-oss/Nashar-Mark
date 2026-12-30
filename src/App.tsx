@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   HardDrive,
+  Headset,
   KeyRound,
   LayoutGrid,
   Lock,
@@ -62,6 +63,7 @@ import { collectMarketTaxNumbersFromSales } from './lib/taxUtils';
 import { PublicMenuView } from './components/PublicMenuView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
+import { SupportContactModal } from './components/SupportContactModal';
 import { SignInScreen } from './components/SignInScreen';
 import { StaffManagementModal } from './components/StaffManagementModal';
 import { ChangePinModal } from './components/ChangePinModal';
@@ -301,6 +303,7 @@ function MainWorkspace({
   );
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [staffMgmtOpen, setStaffMgmtOpen] = useState(false);
   const [staffSwitchOpen, setStaffSwitchOpen] = useState(false);
@@ -1915,6 +1918,16 @@ function MainWorkspace({
             </button>
             <button
               type="button"
+              onClick={() => setSupportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold cursor-pointer shrink-0 bg-emerald-700 text-white hover:bg-emerald-800"
+              aria-label="تواصل / دعم"
+              title="تواصل / دعم (واتساب أو اتصال)"
+            >
+              <Headset className="w-5 h-5" />
+              <span>تواصل / دعم</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
               aria-label="القائمة"
@@ -2349,6 +2362,18 @@ function MainWorkspace({
                     </span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setSupportOpen(true)}
+                  className="home-tile flex flex-col items-center justify-center gap-2.5 rounded-2xl px-3 py-6 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition cursor-pointer"
+                >
+                  <span className="home-chip w-14 h-14 rounded-2xl flex items-center justify-center">
+                    <Headset className="w-7 h-7" />
+                  </span>
+                  <span className="text-sm font-bold text-center leading-snug">
+                    تواصل / دعم
+                  </span>
+                </button>
               </div>
               </div>
             </section>
@@ -2635,6 +2660,19 @@ function MainWorkspace({
               : undefined
           }
           onComplete={handleCompleteOnboarding}
+        />
+      )}
+
+      {supportOpen && (
+        <SupportContactModal
+          supportPhone={shop.supportPhone}
+          market={shop.market}
+          canManageSettings={permissions.canManageSettings}
+          onOpenSettings={() => {
+            setSupportOpen(false);
+            setSettingsOpen(true);
+          }}
+          onClose={() => setSupportOpen(false)}
         />
       )}
 

@@ -247,7 +247,7 @@ service cloud.firestore {
           'ownerId', 'shopName', 'currency', 'phone', 'address', 'nextSaleSeq', 'nextPurchaseSeq',
           'idleLockMinutes', 'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate',
           'taxInclusive', 'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
-          'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+          'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'supportPhone', 'deliveryPlatforms',
           'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
           'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
           'etaIssuerStreet', 'etaIssuerBuildingNumber',
@@ -284,6 +284,7 @@ service cloud.firestore {
         data.get('showKitchenPreview', false) is bool &&
         data.get('showMenuQrOnInvoice', true) is bool &&
         data.get('invoiceFooterMessage', '').size() <= 120 &&
+        data.get('supportPhone', '').size() <= 30 &&
         (!('deliveryPlatforms' in data) || (data.deliveryPlatforms is list && data.deliveryPlatforms.size() <= 20)) &&
         data.get('etaEnabled', false) is bool &&
         data.get('etaEnvironment', 'preprod') in ['preprod', 'prod'] &&
@@ -988,7 +989,7 @@ service cloud.firestore {
             'shopName', 'currency', 'phone', 'address', 'idleLockMinutes',
             'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate', 'taxInclusive',
             'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
-            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'supportPhone', 'deliveryPlatforms',
             'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
             'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
             'etaIssuerStreet', 'etaIssuerBuildingNumber', 'updatedAt'
@@ -997,7 +998,7 @@ service cloud.firestore {
             'shopName', 'currency', 'phone', 'address', 'idleLockMinutes',
             'onboardingCompleted', 'market', 'businessType', 'taxEnabled', 'taxRate', 'taxInclusive',
             'taxRegistrationNumber', 'marketTaxNumbers', 'foodCostAlertPercent', 'foodCostMethod',
-            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'deliveryPlatforms',
+            'requireOpenShift', 'maxDiscountWithoutPin', 'printPaperSize', 'logoUrl', 'showKitchenPreview', 'showMenuQrOnInvoice', 'invoiceFooterMessage', 'supportPhone', 'deliveryPlatforms',
             'etaEnabled', 'etaEnvironment', 'etaActivityCode', 'etaBranchId', 'etaDocumentTypeVersion',
             'etaDefaultItemType', 'etaDefaultItemCode', 'etaIssuerGovernorate', 'etaIssuerRegionCity',
             'etaIssuerStreet', 'etaIssuerBuildingNumber',

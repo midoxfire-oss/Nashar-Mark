@@ -11,6 +11,7 @@ export interface ShopIdentityOverride {
   phone?: string;
   address?: string;
   invoiceFooterMessage?: string;
+  supportPhone?: string;
   savedAt: number;
   /** Per-field local save time (ms). */
   fieldSavedAt?: Partial<Record<IdentityField, number>>;
@@ -18,14 +19,14 @@ export interface ShopIdentityOverride {
   seenServer?: Partial<Record<IdentityField, { value: string | null; updatedAtMs: number }>>;
 }
 
-export type IdentityField = 'shopName' | 'logoUrl' | 'phone' | 'address' | 'invoiceFooterMessage';
-const IDENTITY_FIELDS: IdentityField[] = ['shopName', 'logoUrl', 'phone', 'address', 'invoiceFooterMessage'];
+export type IdentityField = 'shopName' | 'logoUrl' | 'phone' | 'address' | 'invoiceFooterMessage' | 'supportPhone';
+const IDENTITY_FIELDS: IdentityField[] = ['shopName', 'logoUrl', 'phone', 'address', 'invoiceFooterMessage', 'supportPhone'];
 
 const keyFor = (uid: string) => `marsaa-shop-identity:${uid}`;
 
 export function saveShopIdentityOverride(
   uid: string,
-  patch: { shopName?: string; logoUrl?: string; phone?: string; address?: string; invoiceFooterMessage?: string },
+  patch: { shopName?: string; logoUrl?: string; phone?: string; address?: string; invoiceFooterMessage?: string; supportPhone?: string },
   // Server values seen just before this edit: baseline so a later doc
   // updatedAt bump (own main save / unrelated settings) is not mistaken
   // for a newer server edit of this field.
@@ -40,6 +41,7 @@ export function saveShopIdentityOverride(
       ...(patch.phone !== undefined ? { phone: patch.phone.slice(0, 30) } : {}),
       ...(patch.address !== undefined ? { address: patch.address.slice(0, 150) } : {}),
       ...(patch.invoiceFooterMessage !== undefined ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(patch.invoiceFooterMessage) } : {}),
+      ...(patch.supportPhone !== undefined ? { supportPhone: patch.supportPhone.slice(0, 30) } : {}),
       savedAt: Date.now(),
       fieldSavedAt: {
         ...(prev?.fieldSavedAt || {}),
@@ -74,6 +76,7 @@ export function readShopIdentityOverride(uid: string): ShopIdentityOverride | nu
       ...(typeof parsed.phone === 'string' ? { phone: parsed.phone.slice(0, 30) } : {}),
       ...(typeof parsed.address === 'string' ? { address: parsed.address.slice(0, 150) } : {}),
       ...(typeof parsed.invoiceFooterMessage === 'string' ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(parsed.invoiceFooterMessage) } : {}),
+      ...(typeof parsed.supportPhone === 'string' ? { supportPhone: parsed.supportPhone.slice(0, 30) } : {}),
       savedAt: parsed.savedAt,
       ...(parsed.fieldSavedAt ? { fieldSavedAt: parsed.fieldSavedAt } : {}),
       ...(parsed.seenServer ? { seenServer: parsed.seenServer } : {}),
@@ -92,7 +95,7 @@ export function clearShopIdentityOverride(uid: string): void {
 }
 
 export type ShopIdentityFields = Partial<
-  Pick<ShopIdentityOverride, 'shopName' | 'logoUrl' | 'phone' | 'address' | 'invoiceFooterMessage'>
+  Pick<ShopIdentityOverride, 'shopName' | 'logoUrl' | 'phone' | 'address' | 'invoiceFooterMessage' | 'supportPhone'>
 >;
 
 /**
@@ -179,5 +182,6 @@ export function mergeShopIdentityOverride(
     ...(remaining.phone !== undefined ? { phone: remaining.phone } : {}),
     ...(remaining.address !== undefined ? { address: remaining.address } : {}),
     ...(remaining.invoiceFooterMessage !== undefined ? { invoiceFooterMessage: remaining.invoiceFooterMessage } : {}),
+    ...(remaining.supportPhone !== undefined ? { supportPhone: remaining.supportPhone } : {}),
   };
 }

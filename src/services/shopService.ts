@@ -65,6 +65,7 @@ import {
   saveShopIdentityOverride,
   type ShopIdentityFields,
 } from '../lib/shopIdentityOverride';
+import { sanitizeSupportPhone } from '../lib/supportContact';
 import {
   getActiveWriteBranchSelection,
   isConcreteBranchId,
@@ -833,6 +834,7 @@ export function sanitizedShopDoc(
   if (shop.showKitchenPreview !== undefined) doc.showKitchenPreview = Boolean(shop.showKitchenPreview);
   if (shop.showMenuQrOnInvoice !== undefined) doc.showMenuQrOnInvoice = Boolean(shop.showMenuQrOnInvoice);
   if (shop.invoiceFooterMessage !== undefined) doc.invoiceFooterMessage = sanitizeInvoiceFooterMessage(shop.invoiceFooterMessage);
+  if (shop.supportPhone !== undefined) doc.supportPhone = sanitizeSupportPhone(shop.supportPhone, shop.market);
   if (Array.isArray(shop.deliveryPlatforms)) doc.deliveryPlatforms = sanitizeDeliveryPlatforms(shop.deliveryPlatforms).slice(0, 20);
   if (shop.etaEnabled !== undefined) doc.etaEnabled = Boolean(shop.etaEnabled);
   if (shop.etaEnvironment && ['preprod', 'prod'].includes(shop.etaEnvironment)) doc.etaEnvironment = shop.etaEnvironment;
@@ -1066,6 +1068,7 @@ export async function updateShopProfile(
     showKitchenPreview?: boolean;
     showMenuQrOnInvoice?: boolean;
     invoiceFooterMessage?: string;
+    supportPhone?: string;
     deliveryPlatforms?: DeliveryPlatform[];
     etaEnabled?: boolean;
     etaEnvironment?: 'preprod' | 'prod';
@@ -1096,7 +1099,8 @@ export async function updateShopProfile(
     updates.logoUrl !== undefined ||
     updates.phone !== undefined ||
     updates.address !== undefined ||
-    updates.invoiceFooterMessage !== undefined
+    updates.invoiceFooterMessage !== undefined ||
+    updates.supportPhone !== undefined
   ) {
     let identityBaseline: Partial<Record<string, string | null>> | undefined;
     try {
@@ -1104,7 +1108,7 @@ export async function updateShopProfile(
       if (snap.exists()) {
         const cur = snap.data() as unknown as Record<string, unknown>;
         identityBaseline = Object.fromEntries(
-          ['shopName', 'logoUrl', 'phone', 'address', 'invoiceFooterMessage']
+          ['shopName', 'logoUrl', 'phone', 'address', 'invoiceFooterMessage', 'supportPhone']
             .map((k) => [k, typeof cur[k] === 'string' ? cur[k] : null]),
         );
       }
@@ -1122,6 +1126,9 @@ export async function updateShopProfile(
         : {}),
       ...(updates.invoiceFooterMessage !== undefined
         ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(updates.invoiceFooterMessage) }
+        : {}),
+      ...(updates.supportPhone !== undefined
+        ? { supportPhone: sanitizeSupportPhone(updates.supportPhone, updates.market) }
         : {}),
     }, identityBaseline);
   }
@@ -1180,6 +1187,7 @@ export async function updateShopProfile(
   // the new field and must not roll back the whole settings save.
   const menuQrPatch = updates.showMenuQrOnInvoice !== undefined ? Boolean(updates.showMenuQrOnInvoice) : undefined;
   const footerMessagePatch = updates.invoiceFooterMessage !== undefined ? sanitizeInvoiceFooterMessage(updates.invoiceFooterMessage) : undefined;
+  const supportPhonePatch = updates.supportPhone !== undefined ? sanitizeSupportPhone(updates.supportPhone, updates.market) : undefined;
   if (updates.deliveryPlatforms !== undefined) {
     patch.deliveryPlatforms = sanitizeDeliveryPlatforms(updates.deliveryPlatforms);
   }
@@ -1350,6 +1358,14 @@ export async function updateShopProfile(
         if (!queuedOffline) acceptedIdentity.invoiceFooterMessage = footerMessagePatch;
       } catch {
         throw new Error('تم حفظ الإعدادات ورسالة التذييل على هذا الجهاز، لكن تعذّر حفظ الرسالة سحابيًا. انشر ملف قواعد Firestore المحدّث ثم أعد الحفظ.');
+      }
+    }
+    if (supportPhonePatch !== undefined) {
+      try {
+        await commitFirestoreWrite(updateDoc(doc(db, 'shops', uid), { supportPhone: supportPhonePatch, updatedAt: serverTimestamp() }));
+        if (!queuedOffline) acceptedIdentity.supportPhone = supportPhonePatch;
+      } catch {
+        throw new Error('تم حفظ الإعدادات ورقم التواصل / الدعم على هذا الجهاز، لكن تعذّر حفظ الرقم سحابيًا. انشر ملف قواعد Firestore المحدّث ثم أعد الحفظ.');
       }
     }
     // Clear only identity fields this save actually got accepted by
@@ -5698,6 +5714,7 @@ export interface ShopBackupPayload {
     showKitchenPreview?: boolean;
     showMenuQrOnInvoice?: boolean;
     invoiceFooterMessage?: string;
+    supportPhone?: string;
     deliveryPlatforms?: DeliveryPlatform[];
     etaEnabled?: boolean;
     etaEnvironment?: 'preprod' | 'prod';
@@ -5793,6 +5810,7 @@ export function createBackupSnapshot(data: {
       ...(s.showKitchenPreview !== undefined ? { showKitchenPreview: s.showKitchenPreview } : {}),
       ...(s.showMenuQrOnInvoice !== undefined ? { showMenuQrOnInvoice: s.showMenuQrOnInvoice } : {}),
       ...(s.invoiceFooterMessage !== undefined ? { invoiceFooterMessage: sanitizeInvoiceFooterMessage(s.invoiceFooterMessage) } : {}),
+      ...(s.supportPhone !== undefined ? { supportPhone: sanitizeSupportPhone(s.supportPhone, s.market) } : {}),
       ...(s.deliveryPlatforms !== undefined ? { deliveryPlatforms: sanitizeDeliveryPlatforms(s.deliveryPlatforms) } : {}),
       ...(s.etaEnabled !== undefined ? { etaEnabled: s.etaEnabled } : {}),
       ...(s.etaEnvironment !== undefined ? { etaEnvironment: s.etaEnvironment } : {}),
@@ -6361,6 +6379,7 @@ export async function restoreShopBackup(
     if (bShop.showKitchenPreview !== undefined) shopPatch.showKitchenPreview = Boolean(bShop.showKitchenPreview);
     if (bShop.showMenuQrOnInvoice !== undefined) shopPatch.showMenuQrOnInvoice = Boolean(bShop.showMenuQrOnInvoice);
     if (bShop.invoiceFooterMessage !== undefined) shopPatch.invoiceFooterMessage = sanitizeInvoiceFooterMessage(bShop.invoiceFooterMessage);
+    if (bShop.supportPhone !== undefined) shopPatch.supportPhone = sanitizeSupportPhone(String(bShop.supportPhone), bShop.market);
     if (bShop.deliveryPlatforms !== undefined) shopPatch.deliveryPlatforms = sanitizeDeliveryPlatforms(bShop.deliveryPlatforms);
     if (bShop.etaEnabled !== undefined) shopPatch.etaEnabled = Boolean(bShop.etaEnabled);
     if (bShop.etaEnvironment === 'preprod' || bShop.etaEnvironment === 'prod') {

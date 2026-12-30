@@ -265,6 +265,7 @@ export interface ShopProfile {
   showKitchenPreview?: boolean;
   showMenuQrOnInvoice?: boolean; // absent = shown when menu published
   invoiceFooterMessage?: string; // empty/absent = default thank-you line
+  supportPhone?: string; // «رقم التواصل / الدعم» typed by owner/manager in settings; empty/absent = not set
   deliveryPlatforms?: { name: string; commissionPercent: number; commissionType?: 'percent' | 'fixed'; commissionFixedAmount?: number }[];
   etaEnabled?: boolean;
   etaEnvironment?: 'preprod' | 'prod';
