@@ -1,10 +1,12 @@
-// Editable support contact («تواصل / دعم»): the owner/manager types the
-// number in shop settings — it is never hard-coded. Stored on the shop
-// profile as `supportPhone` (local + cloud with the other settings).
+// Central owner-controlled support contact («تواصل / دعم»): Ahmed sets the
+// number once in the owner/licence panel; the server stores it centrally
+// (GET /api/support-contact) so every customer sees the same number and no
+// customer can change it. Never hard-coded. The legacy per-shop
+// `shop.supportPhone` value is ignored — it must not override the central
+// number. Last known central value is cached in localStorage for offline.
 import type { MarketCode } from '../types/shop';
 
-export const SUPPORT_NOT_SET_MESSAGE =
-  'رقم التواصل / الدعم غير مضبوط بعد. اطلب من المدير ضبطه من الإعدادات (حقل «رقم التواصل / الدعم»).';
+export const SUPPORT_NOT_SET_MESSAGE = 'رقم الدعم لسه ما اتضبطش.';
 
 export const SUPPORT_INVALID_MESSAGE =
   'رقم التواصل / الدعم غير صحيح. اكتبه بكود الدولة، مثال: ‎+20xxxxxxxxxx‎ أو ‎+966xxxxxxxxx‎، أو اتركه فارغًا.';
@@ -62,4 +64,84 @@ export function supportWhatsAppUrl(digits: string): string {
 
 export function supportTelUrl(digits: string): string {
   return `tel:+${digits}`;
+}
+
+export interface CentralSupportContact {
+  phone: string | null;
+  updatedAt: string | null;
+}
+
+const CENTRAL_CACHE_KEY = 'nashar-mark-central-support-contact';
+
+export function readCachedCentralSupportContact(): CentralSupportContact | null {
+  try {
+    const raw = localStorage.getItem(CENTRAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CentralSupportContact>;
+    const digits = normalizeSupportPhone(parsed.phone ?? undefined);
+    return {
+      phone: digits ? `+${digits}` : null,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function cacheCentralSupportContact(contact: CentralSupportContact): void {
+  try {
+    localStorage.setItem(CENTRAL_CACHE_KEY, JSON.stringify(contact));
+  } catch {
+    // Cache is best-effort (private mode / storage full).
+  }
+}
+
+/** Fetch the central number and cache it; on network failure fall back to
+ *  the last cached value (offline), or null when never fetched. */
+export async function fetchCentralSupportContact(): Promise<CentralSupportContact | null> {
+  try {
+    const res = await fetch('/api/support-contact', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error('support-contact fetch failed');
+    const data = (await res.json()) as Partial<CentralSupportContact>;
+    const digits = normalizeSupportPhone(data.phone ?? undefined);
+    const contact: CentralSupportContact = {
+      phone: digits ? `+${digits}` : null,
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
+    };
+    cacheCentralSupportContact(contact);
+    return contact;
+  } catch {
+    return readCachedCentralSupportContact();
+  }
+}
+
+/** Owner-only: set (or clear with '') the central number. Server re-checks
+ *  the owner session + owner password exactly like licence generation. */
+export async function saveCentralSupportContact(payload: {
+  adminPassword: string;
+  phone: string;
+}): Promise<CentralSupportContact> {
+  const res = await fetch('/api/support-contact', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<CentralSupportContact> & {
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || 'تعذر حفظ رقم الدعم المركزي.');
+  const contact: CentralSupportContact = {
+    phone: typeof data.phone === 'string' ? data.phone : null,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
+  };
+  cacheCentralSupportContact(contact);
+  return contact;
 }

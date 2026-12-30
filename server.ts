@@ -456,6 +456,7 @@ type LicenseAuditAction =
   | 'license_expired'
   | 'password_updated'
   | 'reset_demos'
+  | 'support_contact_updated'
   | 'locked';
 
 interface LicenseAuditEntry {
@@ -500,7 +501,18 @@ interface DemoCodeRecord {
   createdBy: string;
 }
 
+// Central owner-controlled support contact, namespaced per program inside
+// the durable license registry (Firestore licenseStore/main, server-only via
+// service account — no client rules expose it). Key 'nashar-mark' so it can
+// never collide with Marsaa even if infrastructure were shared.
+const SUPPORT_CONTACT_PROGRAM_KEY = 'nashar-mark';
+interface SupportContactRecord {
+  phone: string | null; // +<digits>, or null when cleared/unset
+  updatedAt: string; // ISO timestamp of last owner change
+}
+
 interface LicenseStoreData {
+  supportContact?: Record<string, SupportContactRecord>;
   signingSecret?: string;
   fullHash?: string;
   ownerPasswordOverrideHash?: string; // set via panel; takes precedence over APP_FULL_PASSWORD secret
@@ -692,6 +704,46 @@ function parseDeviceLabel(req: Request): string {
   return `${os} · ${browser}`;
 }
 
+/** Normalize an international support number to +<digits>, or null when
+ *  empty/invalid. Accepts +, 00, spaces/dashes/parentheses/dots and
+ *  Arabic-Indic digits. A bare local number (leading 0) is invalid: the
+ *  country code is required so WhatsApp never misroutes. */
+function normalizeCentralSupportPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[٠-٩۰-۹]/g, (ch) => {
+      const code = ch.charCodeAt(0);
+      return String(code >= 0x06f0 ? code - 0x06f0 : code - 0x0660);
+    })
+    .trim()
+    .replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+  const digits = cleaned.startsWith('+')
+    ? cleaned.slice(1)
+    : cleaned.startsWith('00')
+      ? cleaned.slice(2)
+      : cleaned;
+  if (!/^\d{7,15}$/.test(digits) || digits.startsWith('0')) return null;
+  return `+${digits}`;
+}
+
+function sanitizeSupportContact(raw: unknown): Record<string, SupportContactRecord> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, SupportContactRecord> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const r = value as Partial<SupportContactRecord>;
+    const phone =
+      r.phone === null ? null : normalizeCentralSupportPhone(r.phone);
+    if (r.phone !== null && !phone) continue;
+    out[key.slice(0, 40)] = {
+      phone,
+      updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt.slice(0, 40) : '',
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function parseLicenseStoreData(raw: unknown): LicenseStoreData {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<LicenseStoreData>;
   const demoCodes = Array.isArray(r.demoCodes)
@@ -701,6 +753,7 @@ function parseLicenseStoreData(raw: unknown): LicenseStoreData {
     ? r.auditLog.map(sanitizeAuditEntry).filter((a): a is LicenseAuditEntry => a !== null)
     : [];
   return {
+    supportContact: sanitizeSupportContact(r.supportContact),
     signingSecret:
       typeof r.signingSecret === 'string' && r.signingSecret.length >= 32
         ? r.signingSecret
@@ -720,6 +773,7 @@ function licenseStoreHasData(store: LicenseStoreData): boolean {
     store.signingSecret ||
       store.fullHash ||
       store.ownerPasswordOverrideHash ||
+      Boolean(store.supportContact && Object.keys(store.supportContact).length) ||
       store.demoCodes.length > 0 ||
       (Array.isArray(store.auditLog) && store.auditLog.length > 0),
   );
@@ -1057,7 +1111,15 @@ function mergeLicenseStores(
   }
   const auditById = new Map<string, LicenseAuditEntry>();
   for (const a of [...(local.auditLog || []), ...(remote.auditLog || [])]) auditById.set(a.id, a);
+  const supportContact: Record<string, SupportContactRecord> = {};
+  for (const src of [local.supportContact, remote.supportContact]) {
+    for (const [key, rec] of Object.entries(src || {})) {
+      const prev = supportContact[key];
+      if (!prev || rec.updatedAt >= prev.updatedAt) supportContact[key] = rec;
+    }
+  }
   return {
+    supportContact: Object.keys(supportContact).length ? supportContact : undefined,
     // First persisted secret wins so all instances converge on one signer.
     signingSecret: remote.signingSecret || local.signingSecret,
     fullHash: newer.fullHash,
@@ -1781,7 +1843,7 @@ async function startServer(): Promise<void> {
   app.post('/api/intercom/messages', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '1mb' }));
 
-  app.use('/api/license', async (req, _res, next) => {
+  app.use(['/api/license', '/api/support-contact'], async (req, _res, next) => {
     // Status/registry reads decide session validity and what the owner
     // sees, so they always re-read; writes use the short throttle plus
     // a forced retry on a code miss (see verify).
@@ -2342,6 +2404,87 @@ async function startServer(): Promise<void> {
     res.setHeader('Set-Cookie', [formatCookie(req, LICENSE_COOKIE_NAME, '', 0)]);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ locked: true });
+  });
+
+  // Central support contact: public read (phone only), owner-only write.
+  app.get('/api/support-contact', (_req: Request, res: Response) => {
+    const rec = loadLicenseStore().supportContact?.[SUPPORT_CONTACT_PROGRAM_KEY];
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ phone: rec?.phone ?? null, updatedAt: rec?.updatedAt || null });
+  });
+
+  app.post('/api/support-contact', async (req: Request, res: Response) => {
+    if (!verifyLicensePostOrigin(req)) {
+      res.status(403).json({ error: 'طلب غير مصرح به.' });
+      return;
+    }
+    const status = buildStatusResponse(req);
+    if (!status.license.valid || status.license.mode !== 'full' || !status.license.isOwner) {
+      res.status(403).json({ error: 'تغيير رقم الدعم المركزي متاح لحساب المالك (النسخة الكاملة) فقط.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    const did = getOrCreateDeviceId(parseCookies(req));
+    const fp = computeDeviceFingerprint(req, did);
+    const nowMs = Date.now();
+    const cfg = getLicenseConfigState();
+    if (isRateLimited(ip, did, nowMs)) {
+      res.status(429).json({
+        error: 'تم تجاوز الحد المسموح من المحاولات الفاشلة. يرجى الانتظار 5 دقائق ثم المحاولة.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as { adminPassword?: unknown; phone?: unknown };
+    const adminPassword = typeof body.adminPassword === 'string' ? body.adminPassword.trim() : '';
+    if (!verifyFullPassword(adminPassword, cfg)) {
+      recordFailedAttempt(ip, did, nowMs);
+      appendLicenseAudit(cfg.store, {
+        action: 'verify_full_fail',
+        outcome: 'fail',
+        timestampMs: nowMs,
+        actorName: 'المالك',
+        deviceFingerprint: fp,
+        details: 'فشل تغيير رقم الدعم المركزي: كلمة مرور المالك غير صحيحة.',
+      });
+      res.status(401).json({ error: 'كلمة مرور المالك (النسخة الكاملة) غير صحيحة.' });
+      return;
+    }
+    clearFailedAttempts(ip, did);
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const phone = rawPhone ? normalizeCentralSupportPhone(rawPhone) : null;
+    if (rawPhone && !phone) {
+      res.status(400).json({
+        error: 'رقم الدعم غير صحيح. اكتبه بكود الدولة، مثال: ‎+20xxxxxxxxxx‎ أو ‎+966xxxxxxxxx‎، أو اتركه فارغًا لمسحه.',
+      });
+      return;
+    }
+    const store = cfg.store;
+    const updatedAt = new Date(nowMs).toISOString();
+    store.supportContact = {
+      ...(store.supportContact || {}),
+      [SUPPORT_CONTACT_PROGRAM_KEY]: { phone, updatedAt },
+    };
+    store.updatedAtMs = nowMs;
+    appendLicenseAudit(
+      store,
+      {
+        action: 'support_contact_updated',
+        outcome: 'ok',
+        timestampMs: nowMs,
+        actorName: 'المالك',
+        deviceFingerprint: fp,
+        details: phone ? 'تم تحديث رقم التواصل / الدعم المركزي.' : 'تم مسح رقم التواصل / الدعم المركزي.',
+      },
+      true,
+    );
+    if (!(await persistLicenseStoreDurably())) {
+      res.status(503).json({
+        error: 'تعذّر حفظ رقم الدعم في المخزن الدائم، فلم يتم تغييره. أعد المحاولة بعد قليل.',
+      });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ phone, updatedAt });
   });
 
   app.get('/api/license/demo-codes', (req: Request, res: Response) => {

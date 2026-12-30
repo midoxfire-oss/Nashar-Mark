@@ -1,33 +1,41 @@
-import { Headset, MessageCircle, Phone, Settings, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Headset, MessageCircle, Phone, X } from 'lucide-react';
 import { openExternalUrl } from '../lib/sharePdf';
 import {
+  fetchCentralSupportContact,
   normalizeSupportPhone,
+  readCachedCentralSupportContact,
   SUPPORT_NOT_SET_MESSAGE,
   supportTelUrl,
   supportWhatsAppUrl,
 } from '../lib/supportContact';
-import type { MarketCode } from '../types/shop';
 
 /**
- * «تواصل / دعم»: WhatsApp or a phone call to the support number the
- * owner/manager typed in settings (shop.supportPhone — never hard-coded).
- * When no valid number is set yet, say so plainly and point to settings
- * instead of leaving a dead button.
+ * «تواصل / دعم»: WhatsApp or a phone call to the CENTRAL support number
+ * Ahmed sets once in the owner panel (GET /api/support-contact). Customers
+ * cannot change it; the legacy per-shop number is never used. The last
+ * known central value is cached for offline use. When unset and no cache,
+ * say so plainly instead of leaving a dead button.
  */
-export function SupportContactModal({
-  supportPhone,
-  market,
-  canManageSettings,
-  onOpenSettings,
-  onClose,
-}: {
-  supportPhone?: string;
-  market?: MarketCode;
-  canManageSettings?: boolean;
-  onOpenSettings?: () => void;
-  onClose: () => void;
-}) {
-  const digits = normalizeSupportPhone(supportPhone, market);
+export function SupportContactModal({ onClose }: { onClose: () => void }) {
+  const [phone, setPhone] = useState<string | null>(
+    () => readCachedCentralSupportContact()?.phone ?? null,
+  );
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchCentralSupportContact().then((contact) => {
+      if (cancelled) return;
+      setPhone(contact?.phone ?? null);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const digits = normalizeSupportPhone(phone ?? undefined);
   return (
     <div className="fixed inset-0 z-[120] bg-slate-950/60 flex items-center justify-center p-4 no-print" dir="rtl">
       <div className="bg-white rounded-xl w-full max-w-sm p-5 space-y-3" role="dialog" aria-label="تواصل / دعم">
@@ -60,20 +68,9 @@ export function SupportContactModal({
             </a>
           </>
         ) : (
-          <>
-            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 leading-relaxed font-semibold">
-              {SUPPORT_NOT_SET_MESSAGE}
-            </p>
-            {canManageSettings && onOpenSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-bold cursor-pointer"
-              >
-                <Settings className="w-4 h-4" /> ضبط الرقم من الإعدادات
-              </button>
-            )}
-          </>
+          <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 leading-relaxed font-semibold">
+            {loading ? 'جارٍ تحميل رقم الدعم…' : SUPPORT_NOT_SET_MESSAGE}
+          </p>
         )}
       </div>
     </div>

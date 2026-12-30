@@ -64,6 +64,7 @@ import { PublicMenuView } from './components/PublicMenuView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { SupportContactModal } from './components/SupportContactModal';
+import { fetchCentralSupportContact } from './lib/supportContact';
 import { SignInScreen } from './components/SignInScreen';
 import { StaffManagementModal } from './components/StaffManagementModal';
 import { ChangePinModal } from './components/ChangePinModal';
@@ -304,6 +305,10 @@ function MainWorkspace({
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
+  // Cache the central support number on load so «تواصل / دعم» works offline.
+  useEffect(() => {
+    void fetchCentralSupportContact();
+  }, []);
   const [backupOpen, setBackupOpen] = useState(false);
   const [staffMgmtOpen, setStaffMgmtOpen] = useState(false);
   const [staffSwitchOpen, setStaffSwitchOpen] = useState(false);
@@ -2664,16 +2669,7 @@ function MainWorkspace({
       )}
 
       {supportOpen && (
-        <SupportContactModal
-          supportPhone={shop.supportPhone}
-          market={shop.market}
-          canManageSettings={permissions.canManageSettings}
-          onOpenSettings={() => {
-            setSupportOpen(false);
-            setSettingsOpen(true);
-          }}
-          onClose={() => setSupportOpen(false)}
-        />
+        <SupportContactModal onClose={() => setSupportOpen(false)} />
       )}
 
       {settingsOpen &&
